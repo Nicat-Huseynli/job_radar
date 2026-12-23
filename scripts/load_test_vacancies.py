@@ -35,8 +35,10 @@ def main():
         )
         try:
             with urllib.request.urlopen(request, timeout=120) as resp:
-                v = json.load(resp)
-            print(f"OK   {path.name}: {v['title']} | {v['company']} | {v['skills'][:5]}")
+                result = json.load(resp)
+            v = result["vacancy"]
+            status = "DUBLİKAT" if result["duplicate"] else "OK      "
+            print(f"{status} {path.name}: {v['title']} | {v['company']} | {v['skills'][:5]}")
         except urllib.error.HTTPError as e:
             print(f"XƏTA {path.name}: {e.code} {e.read().decode()[:200]}")
         except Exception as e:

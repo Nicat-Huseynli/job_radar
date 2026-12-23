@@ -37,3 +37,33 @@ class VacancyOut(VacancyCreate):
 
     id: int
     created_at: datetime
+
+
+class ExtractResult(BaseModel):
+    """Ayırma nəticəsi: dublikatdırsa, mövcud vakansiya qaytarılır və heç nə yazılmır."""
+
+    duplicate: bool
+    vacancy: VacancyOut
+
+
+class CvOut(BaseModel):
+    id: int
+    filename: str
+    chunk_count: int
+    preview: str
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=3)
+
+
+class AskSource(BaseModel):
+    id: int
+    title: str
+    company: str | None
+    distance: float  # 0-a nə qədər yaxındırsa, suala o qədər uyğundur
+
+
+class AskResponse(BaseModel):
+    answer: str
+    sources: list[AskSource]

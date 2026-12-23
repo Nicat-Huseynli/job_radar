@@ -10,7 +10,8 @@ DATABASE_URL = (
     f"/{os.environ['POSTGRES_DB']}"
 )
 
-engine = create_engine(DATABASE_URL)
+# pool_pre_ping: hər sorğudan əvvəl bağlantının canlı olduğunu yoxlayır (baza yenidən başlayanda xəta verməsin).
+engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False)
 
 
