@@ -67,3 +67,32 @@ class AskSource(BaseModel):
 class AskResponse(BaseModel):
     answer: str
     sources: list[AskSource]
+
+
+class MatchOut(BaseModel):
+    vacancy_id: int
+    title: str
+    company: str | None
+    score: int
+    coverage: float | None
+    similarity: float
+    matched: list[str]
+    missing: list[str]
+
+
+class MissingSkill(BaseModel):
+    skill: str
+    count: int
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=3)
+
+
+class ChatResponse(BaseModel):
+    route: str  # "sql" və ya "rag"
+    answer: str
+    sql: str | None = None  # SQL yolunda yaradılan sorğu (yoxlamaq üçün)
+    sources: list[AskSource] = []  # RAG yolunda tapılan vakansiyalar
+    cached: bool = False  # cavab Redis-dən gəlibsə True
+    took_ms: int = 0  # sorğunun neçə millisaniyə çəkdiyi

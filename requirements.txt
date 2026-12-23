@@ -8,3 +8,4 @@ pgvector
 pypdf
 python-multipart
 langchain-text-splitters
+redis
