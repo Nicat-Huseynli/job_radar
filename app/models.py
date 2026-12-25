@@ -7,6 +7,7 @@ from sqlalchemy import ARRAY, Boolean, DateTime, Float, ForeignKey, Integer, Str
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+from app.ownership import Owned
 
 
 EXTRACT_VERSION = 2  # extractor.py yeni sahə oxuyanda bunu 1 artır
@@ -47,8 +48,33 @@ class Vacancy(Base):
     )
 
 
-class Cv(Base):
-    """Yüklənmiş CV: bütöv mətn. Layihədə bir dəfə yüklənir, yenisi köhnəsini əvəz edir."""
+class User(Base):
+    """Hesab. Parolun özü yox, yalnız Argon2 izi saxlanır."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    username: Mapped[str] = mapped_column(String(30), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    is_owner: Mapped[bool] = mapped_column(Boolean, default=False)  # ilk qeydiyyatdan keçən
+    birth_year: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class LoginSession(Base):
+    """Açıq giriş. Brauzerdəki açarın özü yox, izi saxlanır: baza oğurlansa da, hesaba girmək olmur."""
+
+    __tablename__ = "login_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Cv(Owned, Base):
+    """Yüklənmiş CV: bütöv mətn. Hər istifadəçinin bir CV-si olur, yenisi köhnəsini əvəz edir."""
 
     __tablename__ = "cvs"
 
@@ -61,7 +87,7 @@ class Cv(Base):
     )
 
 
-class CvChunk(Base):
+class CvChunk(Owned, Base):
     """CV-nin kiçik parçası və onun vektoru (RAG axtarışı üçün)."""
 
     __tablename__ = "cv_chunks"
@@ -73,13 +99,14 @@ class CvChunk(Base):
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBED_DIM))
 
 
-class Match(Base):
-    """Vakansiyanın CV ilə uyğunluğu: bal və bacarıq siyahıları. Hər vakansiya üçün bir sətir."""
+class Match(Owned, Base):
+    """Vakansiyanın CV ilə uyğunluğu: bal və bacarıq siyahıları. Hər istifadəçinin hər vakansiyası üçün bir sətir."""
 
     __tablename__ = "matches"
+    __table_args__ = (UniqueConstraint("user_id", "vacancy_id", name="uq_matches_user"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    vacancy_id: Mapped[int] = mapped_column(ForeignKey("vacancies.id", ondelete="CASCADE"), unique=True)
+    vacancy_id: Mapped[int] = mapped_column(ForeignKey("vacancies.id", ondelete="CASCADE"))
     cv_id: Mapped[int] = mapped_column(ForeignKey("cvs.id", ondelete="CASCADE"))
     score: Mapped[int] = mapped_column(Integer)  # 0-100
     coverage: Mapped[float | None] = mapped_column(Float)
@@ -91,13 +118,14 @@ class Match(Base):
     )
 
 
-class InterviewPrep(Base):
+class InterviewPrep(Owned, Base):
     """Vakansiya üçün hazırlanmış müsahibə sualları (bir dəfə yaradılıb saxlanır)."""
 
     __tablename__ = "interview_preps"
+    __table_args__ = (UniqueConstraint("user_id", "vacancy_id", name="uq_interview_preps_user"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    vacancy_id: Mapped[int] = mapped_column(ForeignKey("vacancies.id", ondelete="CASCADE"), unique=True)
+    vacancy_id: Mapped[int] = mapped_column(ForeignKey("vacancies.id", ondelete="CASCADE"))
     questions: Mapped[list] = mapped_column(JSONB)
     asked: Mapped[list | None] = mapped_column(JSONB)  # əvvəl verilmiş sualların mətni, təkrar olmasın deyə
     created_at: Mapped[datetime] = mapped_column(
@@ -105,11 +133,11 @@ class InterviewPrep(Base):
     )
 
 
-class Document(Base):
+class Document(Owned, Base):
     """Vakansiya üçün hazırlanmış sənəd: uyğunlaşdırılmış CV ('cv') və ya motivasiya məktubu ('letter')."""
 
     __tablename__ = "documents"
-    __table_args__ = (UniqueConstraint("vacancy_id", "kind"),)
+    __table_args__ = (UniqueConstraint("user_id", "vacancy_id", "kind", name="uq_documents_user"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     vacancy_id: Mapped[int] = mapped_column(ForeignKey("vacancies.id", ondelete="CASCADE"))
@@ -121,13 +149,14 @@ class Document(Base):
     )
 
 
-class Application(Base):
-    """Vakansiyaya müraciət və onun statusu. Hər vakansiya üçün bir sətir."""
+class Application(Owned, Base):
+    """Vakansiyaya müraciət və onun statusu. Hər istifadəçinin hər vakansiyası üçün bir sətir."""
 
     __tablename__ = "applications"
+    __table_args__ = (UniqueConstraint("user_id", "vacancy_id", name="uq_applications_user"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    vacancy_id: Mapped[int] = mapped_column(ForeignKey("vacancies.id", ondelete="CASCADE"), unique=True)
+    vacancy_id: Mapped[int] = mapped_column(ForeignKey("vacancies.id", ondelete="CASCADE"))
     status: Mapped[str] = mapped_column(String(30))
     note: Mapped[str | None] = mapped_column(Text)
     applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -135,8 +164,8 @@ class Application(Base):
     reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # xatırlatma göndərilibsə
 
 
-class LearningPlan(Base):
-    """Həftəlik öyrənmə planı. Bir plan olur, yenisi köhnəsini əvəz edir."""
+class LearningPlan(Owned, Base):
+    """Həftəlik öyrənmə planı. Hər istifadəçinin bir planı olur, yenisi köhnəsini əvəz edir."""
 
     __tablename__ = "learning_plans"
 
@@ -148,16 +177,7 @@ class LearningPlan(Base):
     )
 
 
-class Profile(Base):
-    """İstifadəçinin CV-də olmayan məlumatı. Bir sətir olur (id=1), CV dəyişəndə silinmir."""
-
-    __tablename__ = "profile"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    birth_year: Mapped[int | None] = mapped_column(Integer)
-
-
-class CoachChat(Base):
+class CoachChat(Owned, Base):
     """Öyrənmə planındakı köməkçi ilə söhbət. Hər tapşırığın yoxlaması ayrıca söhbətdir."""
 
     __tablename__ = "coach_chats"
@@ -172,13 +192,14 @@ class CoachChat(Base):
     quiz: Mapped[dict | None] = mapped_column(JSONB)  # suallar, gözlənilən cavablar, nəticələr
 
 
-class LearnedSkill(Base):
+class LearnedSkill(Owned, Base):
     """Plandan öyrənilib CV-yə əlavə olunan bacarıq. Yeni PDF yükləyəndə silinmir."""
 
     __tablename__ = "learned_skills"
+    __table_args__ = (UniqueConstraint("user_id", "skill", name="uq_learned_skills_user"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    skill: Mapped[str] = mapped_column(String(255), unique=True)
+    skill: Mapped[str] = mapped_column(String(255))
     line: Mapped[str] = mapped_column(Text)  # CV-yə yazılan, istifadəçinin təsdiqlədiyi cümlə
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBED_DIM))
     created_at: Mapped[datetime] = mapped_column(

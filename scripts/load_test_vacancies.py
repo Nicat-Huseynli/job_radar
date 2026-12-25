@@ -6,11 +6,15 @@
 """
 import json
 import sys
+from getpass import getpass
+from http.cookiejar import CookieJar
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-API = "http://localhost:8000/vacancies/extract"
+API = "http://localhost:8000"
+# Girişdən sonra cookie-ni özü saxlayır və hər sorğuya əlavə edir.
+browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
 FOLDER = Path(__file__).resolve().parent.parent / "test-data" / "vakansiyalar"
 
 
@@ -24,18 +28,25 @@ def read_vacancy(path: Path):
     return body.strip(), url
 
 
+def post(path: str, body: dict) -> dict:
+    request = urllib.request.Request(
+        API + path, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}
+    )
+    with browser.open(request, timeout=120) as response:
+        return json.load(response)
+
+
 def main():
     prefix = sys.argv[1] if len(sys.argv) > 1 else ""
     files = sorted(FOLDER.glob(f"{prefix}*.txt"))
+    try:
+        post("/auth/login", {"username": input("İstifadəçi adı: "), "password": getpass("Parol (yazanda görünmür): ")})
+    except urllib.error.HTTPError as e:
+        sys.exit(f"Giriş alınmadı: {json.load(e)['detail']}")
     for path in files:
         text, url = read_vacancy(path)
-        payload = json.dumps({"text": text, "source_url": url}).encode("utf-8")
-        request = urllib.request.Request(
-            API, data=payload, headers={"Content-Type": "application/json"}
-        )
         try:
-            with urllib.request.urlopen(request, timeout=120) as resp:
-                result = json.load(resp)
+            result = post("/vacancies/extract", {"text": text, "source_url": url})
             v = result["vacancy"]
             status = "DUBLİKAT" if result["duplicate"] else "OK      "
             print(f"{status} {path.name}: {v['title']} | {v['company']} | {v['skills'][:5]}")

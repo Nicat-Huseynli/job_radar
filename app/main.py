@@ -1,17 +1,19 @@
 import time
+from collections import Counter
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 
-from fastapi import Depends, FastAPI, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
-from app.database import Base, engine, get_db
+from app import auth
+from app.database import Base, SessionLocal, engine, get_db
 from app.age import age_warning, get_birth_year
 from app.alerts import ALERT_MIN_SCORE, pending_alerts
 from app.applications import REMINDER_DAYS, due_reminders, list_applications, now, set_status
@@ -28,10 +30,12 @@ from app.matcher import build_cv_chain, build_match_chain, get_cv_skills, score_
 from app.learning import build_learning_chain, make_weeks, pick_skills
 from app.lesson import build_lesson_chain, write_lesson
 from app.links import make_links
-from app.models import EXTRACT_VERSION, Application, CoachChat, Cv, CvChunk, Document, InterviewPrep, LearnedSkill, LearningPlan, Match, Profile, Vacancy
+from app.models import EXTRACT_VERSION, Application, CoachChat, Cv, CvChunk, Document, InterviewPrep, LearnedSkill, LearningPlan, Match, User, Vacancy
+from app.ownership import add_user_columns
 from app.extractor import build_chain
 from app.page import PageError, fetch_vacancy_text
-from app.db_readonly import ensure_readonly_role, readonly_engine
+from app.db_readonly import ensure_readonly_role, readonly_engine, run_readonly
+from app.protection import protect
 from app.router import (
     build_router_chain,
     build_sql_answer_chain,
@@ -63,11 +67,15 @@ async def lifespan(app: FastAPI):
             conn.execute(text(f"ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS {column} integer"))
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS extract_version integer NOT NULL DEFAULT 0"))
         conn.execute(text("ALTER TABLE interview_preps ADD COLUMN IF NOT EXISTS asked jsonb"))
+        add_user_columns(conn)
     ensure_readonly_role()  # SQL yolu üçün yalnız oxuya bilən istifadəçi
     yield
 
 
-app = FastAPI(title="İş Radarı", lifespan=lifespan)
+# require_login hər endpoint-dən əvvəl işləyir. Girişsiz açılanlar: auth.PUBLIC_PATHS.
+app = FastAPI(title="İş Radarı", lifespan=lifespan, dependencies=[Depends(auth.require_login)])
+app.include_router(auth.router)
+protect(app)
 
 # Veb panel: http://localhost:8000 açanda app/static qovluğundakı səhifə gəlir.
 STATIC_DIR = Path(__file__).parent / "static"
@@ -189,7 +197,7 @@ def get_profile(db: Session = Depends(get_db)):
 @app.put("/profile", response_model=ProfileIn)
 def save_profile(req: ProfileIn, db: Session = Depends(get_db)):
     """Doğum ilini saxlayır. Yalnız öz bazanda qalır, Gemini-yə göndərilmir."""
-    db.merge(Profile(id=1, birth_year=req.birth_year))
+    db.get(User, db.info["user_id"]).birth_year = req.birth_year
     db.commit()
     return req
 
@@ -248,6 +256,9 @@ def embed_missing(db: Session = Depends(get_db)):
     return {"updated": len(rows)}
 
 
+MAX_CV_BYTES = 5 * 1024 * 1024
+
+
 def cv_out(db: Session, cv: Cv) -> CvOut:
     count = db.scalar(select(func.count()).select_from(CvChunk).where(CvChunk.cv_id == cv.id))
     return CvOut(id=cv.id, filename=cv.filename, chunk_count=count, preview=cv.text[:300])
@@ -259,7 +270,10 @@ def upload_cv(file: UploadFile, db: Session = Depends(get_db)):
     if not (file.filename or "").lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Yalnız PDF fayl yüklə.")
 
-    cv_text = pdf_to_text(file.file.read())
+    data = file.file.read(MAX_CV_BYTES + 1)
+    if len(data) > MAX_CV_BYTES:
+        raise HTTPException(status_code=413, detail="Fayl çox böyükdür, ən çoxu 5 MB olsun.")
+    cv_text = pdf_to_text(data)
     if len(cv_text) < 50:
         raise HTTPException(
             status_code=422,
@@ -389,21 +403,17 @@ def top_matches(limit: int = 5, min_score: int = 0, db: Session = Depends(get_db
 @app.get("/missing-skills", response_model=list[MissingSkill])
 def missing_skills(limit: int = 10, db: Session = Depends(get_db)):
     """Vakansiyalarda ən çox istənilən, amma CV-də olmayan bacarıqlar (sual 3)."""
-    rows = db.execute(
-        text(
-            "SELECT skill, COUNT(*) AS n FROM matches, unnest(missing) AS skill "
-            "GROUP BY skill ORDER BY n DESC, skill LIMIT :limit"
-        ),
-        {"limit": limit},
-    ).all()
-    return [MissingSkill(skill=r.skill, count=r.n) for r in rows]
+    counts = Counter(skill for missing in db.scalars(select(Match.missing)) for skill in missing)
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]
+    return [MissingSkill(skill=skill, count=count) for skill, count in ranked]
 
 
 @app.post("/chat", response_model=ChatResponse)
 def chat(req: ChatRequest, db: Session = Depends(get_db)):
     """Router: statistik suallar SQL-ə, məzmun sualları RAG-a gedir. Cavablar Redis-də saxlanır."""
     started = time.perf_counter()
-    cached = cache_get(req.question)
+    user_id = db.info["user_id"]
+    cached = cache_get(user_id, req.question)
     if cached:
         cached["cached"] = True
         cached["took_ms"] = round((time.perf_counter() - started) * 1000)
@@ -411,7 +421,7 @@ def chat(req: ChatRequest, db: Session = Depends(get_db)):
 
     response = run_chat(req, db)
     response.took_ms = round((time.perf_counter() - started) * 1000)
-    cache_set(req.question, response.model_dump())
+    cache_set(user_id, req.question, response.model_dump())
     return response
 
 
@@ -440,8 +450,7 @@ def run_chat(req: ChatRequest, db: Session) -> ChatResponse:
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"{e} Yaradılan sorğu: {query}")
     try:
-        with readonly_engine.connect() as conn:
-            rows = [dict(r) for r in conn.execute(text(safe_query)).mappings().all()]
+        rows = run_readonly(safe_query, db.info["user_id"])
     except Exception as e:
         raise HTTPException(
             status_code=400, detail=f"SQL xətası: {str(e)[:200]}. Sorğu: {query}"
@@ -651,9 +660,12 @@ def mark_reminded(application_id: int, db: Session = Depends(get_db)):
 
 
 @app.post("/process-new", response_model=ProcessNewOut)
-def process_new(db: Session = Depends(get_db)):
-    """Yeni vakansiyaları yoxlayır və qiymətləndirir. Hazır olanlara toxunmur, ona görə tez-tez çağırmaq olar."""
-    scored, checked, detailed, errors = 0, 0, 0, []
+def process_new(request: Request, db: Session = Depends(get_db)):
+    """Yeni vakansiyaları yoxlayır və qiymətləndirir. Hazır olanlara toxunmur, ona görə tez-tez çağırmaq olar.
+
+    Paneldən çağırılanda yalnız sənin balların hesablanır, n8n çağıranda CV-si olan hər kəsinki.
+    """
+    checked, detailed, errors = 0, 0, []
 
     # Səviyyə, təcrübə və yaş sonradan əlavə olunub: köhnə vakansiyalarda burada bir dəfə doldurulur.
     # Bacarıqlara toxunmuruq, yoxsa hesablanmış bal onlara uyğun gəlməzdi.
@@ -681,22 +693,34 @@ def process_new(db: Session = Depends(get_db)):
             db.rollback()
             errors.append(str(e.detail))
 
+    scored = 0
+    if request.state.by_n8n:
+        for user_id in db.scalars(select(User.id)).all():
+            with SessionLocal() as own:
+                own.info["user_id"] = user_id
+                scored += score_new(own, errors)
+    elif db.scalar(select(Cv.id)):
+        scored = score_new(db, errors)
+    else:
+        errors.append("CV yüklənməyib, bal hesablanmadı.")
+    return ProcessNewOut(scored=scored, checked=checked, detailed=detailed, errors=errors)
+
+
+def score_new(db: Session, errors: list[str]) -> int:
+    """Sessiyanın istifadəçisi üçün hələ balı olmayan vakansiyaları qiymətləndirir."""
     cv = db.scalar(select(Cv).order_by(Cv.id.desc()))
     if not cv:
-        errors.append("CV yüklənməyib, bal hesablanmadı.")
-        return ProcessNewOut(scored=scored, checked=checked, detailed=detailed, errors=errors)
-
-    unscored = db.scalars(
-        select(Vacancy).where(Vacancy.id.not_in(select(Match.vacancy_id)))
-    ).all()
-    for vacancy in unscored:
+        return 0
+    scored = 0
+    unscored = select(Vacancy).where(Vacancy.id.not_in(select(Match.vacancy_id)))
+    for vacancy in db.scalars(unscored).all():
         try:
             score_with_gemini(db, vacancy, cv)
             scored += 1
         except HTTPException as e:
             db.rollback()
             errors.append(str(e.detail))
-    return ProcessNewOut(scored=scored, checked=checked, detailed=detailed, errors=errors)
+    return scored
 
 
 collect_lock = Lock()

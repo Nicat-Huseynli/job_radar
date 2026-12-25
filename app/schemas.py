@@ -1,7 +1,8 @@
+import re
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 
 # "unknown": elanda nə səviyyə, nə də təcrübə ili yazılıb.
@@ -36,7 +37,7 @@ class VacancyCreate(VacancyData):
 class ExtractRequest(BaseModel):
     """Vakansiyanın mətni və ya linki. Yalnız link verilsə, mətn səhifədən oxunur."""
 
-    text: str | None = Field(None, min_length=30)
+    text: str | None = Field(None, min_length=30, max_length=50_000)
     source_url: str | None = Field(None, max_length=1000)
 
     @model_validator(mode="after")
@@ -346,3 +347,57 @@ class CollectOut(BaseModel):
     expired: int  # son müraciət tarixi keçib
     waiting: int  # növbəti yığıma qalan uyğun linklər
     errors: list[str]
+
+
+# ---------- Hesab ----------
+# SecretStr: obyekt loga və ya xəta mətninə düşsə, parolun yerinə ********** yazılır.
+Password = Annotated[SecretStr, Field(max_length=128)]
+
+
+class LoginIn(BaseModel):
+    username: str = Field(max_length=30)
+    password: Password
+
+    @field_validator("username")
+    @classmethod
+    def clean_username(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+def check_new_password(password: SecretStr, username: str = "") -> None:
+    value = password.get_secret_value()
+    if len(value) < 10:
+        raise ValueError("Parol ən azı 10 simvol olsun.")
+    if len(set(value)) < 5 or (username and username in value.lower()):
+        raise ValueError("Parol çox sadədir: istifadəçi adını və təkrarlanan simvolları yazma.")
+
+
+class RegisterIn(LoginIn):
+    @model_validator(mode="after")
+    def check(self):
+        if not re.fullmatch(r"[a-z0-9_.-]{3,30}", self.username):
+            raise ValueError("İstifadəçi adı 3-30 simvol olsun: ingilis hərfləri, rəqəm, nöqtə, tire.")
+        check_new_password(self.password, self.username)
+        return self
+
+
+class PasswordIn(BaseModel):
+    password: Password
+
+
+class PasswordChangeIn(BaseModel):
+    current: Password
+    new: Password
+
+    @field_validator("new")
+    @classmethod
+    def check(cls, value: SecretStr) -> SecretStr:
+        check_new_password(value)
+        return value
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    username: str
+    is_owner: bool

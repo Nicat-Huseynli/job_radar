@@ -18,26 +18,29 @@ def get_redis() -> redis.Redis:
     return redis.Redis.from_url(url, decode_responses=True, socket_timeout=2)
 
 
-def _key(question: str) -> str:
-    """Sualı normallaşdırır (kiçik hərf, artıq boşluqsuz) və verilənlər versiyasını açara qatır."""
+def _key(user_id: int, question: str) -> str:
+    """Sualı normallaşdırır (kiçik hərf, artıq boşluqsuz) və verilənlər versiyasını açara qatır.
+
+    user_id açardadır: eyni sualı verən iki nəfər bir-birinin cavabını almasın.
+    """
     normalized = " ".join(question.lower().split())
     digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:32]
     version = get_redis().get(VERSION_KEY) or "0"
-    return f"chat:v{version}:{digest}"
+    return f"chat:u{user_id}:v{version}:{digest}"
 
 
-def cache_get(question: str) -> dict | None:
+def cache_get(user_id: int, question: str) -> dict | None:
     try:
-        value = get_redis().get(_key(question))
+        value = get_redis().get(_key(user_id, question))
         return json.loads(value) if value else None
     except redis.RedisError as e:
         log.warning("Redis oxuma xətası: %s", e)  # Redis işləməsə də proqram davam edir
         return None
 
 
-def cache_set(question: str, response: dict) -> None:
+def cache_set(user_id: int, question: str, response: dict) -> None:
     try:
-        get_redis().set(_key(question), json.dumps(response, ensure_ascii=False), ex=CACHE_TTL_SECONDS)
+        get_redis().set(_key(user_id, question), json.dumps(response, ensure_ascii=False), ex=CACHE_TTL_SECONDS)
     except redis.RedisError as e:
         log.warning("Redis yazma xətası: %s", e)
 

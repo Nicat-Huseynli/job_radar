@@ -11,3 +11,4 @@ langchain-text-splitters
 redis
 httpx
 beautifulsoup4
+argon2-cffi

@@ -2,7 +2,7 @@ import os
 
 import psycopg
 from psycopg import sql
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
 from app.database import engine
@@ -19,6 +19,37 @@ VACANCY_COLUMNS = [
     "age_min", "age_max", "source_url", "created_at",
     "suspicion_level", "suspicion_score",
 ]
+
+
+# Şəxsi cədvəllərin özünə icazə yoxdur. Əvəzinə "me" sxemindəki eyniadlı görünüşlər (view) var:
+# onlar yalnız app.user_id nömrəli istifadəçinin sətirlərini göstərir. Müraciətin qeydi (note) xaricdir.
+OWN_VIEWS = {
+    "matches": "id, vacancy_id, cv_id, score, coverage, similarity, matched, missing, created_at",
+    "applications": "id, vacancy_id, status, applied_at, status_changed_at",
+}
+
+
+def create_own_views(raw, user: sql.Identifier) -> None:
+    raw.execute("DROP SCHEMA IF EXISTS me CASCADE")
+    raw.execute("CREATE SCHEMA me")
+    for table, columns in OWN_VIEWS.items():
+        # security_barrier: sorğudakı şərt başqasının sətrinə baxa bilməsin.
+        raw.execute(
+            f"CREATE VIEW me.{table} WITH (security_barrier) AS SELECT {columns} FROM public.{table} "
+            "WHERE user_id = NULLIF(current_setting('app.user_id', true), '')::int"
+        )
+    raw.execute(sql.SQL("GRANT USAGE ON SCHEMA me TO {}").format(user))
+    raw.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA me TO {}").format(user))
+    raw.execute(sql.SQL("ALTER ROLE {} SET search_path = me, public").format(user))
+    # Gemini-nin yazdığı sorğu app.user_id-ni dəyişib başqasının adından oxuya bilməsin.
+    raw.execute("REVOKE EXECUTE ON FUNCTION set_config(text, text, boolean) FROM PUBLIC")
+
+
+def run_readonly(query: str, user_id: int) -> list[dict]:
+    """Yoxlanmış SELECT-i oxu-yalnız istifadəçi ilə, yalnız user_id-nin məlumatı üzərində işlədir."""
+    with readonly_engine.begin() as conn:
+        conn.execute(text(f"SET LOCAL app.user_id = '{int(user_id)}'"))
+        return [dict(row) for row in conn.execute(text(query)).mappings()]
 
 
 def ensure_readonly_role() -> bool:
@@ -49,14 +80,7 @@ def ensure_readonly_role() -> bool:
                 sql.SQL(", ").join(sql.Identifier(c) for c in VACANCY_COLUMNS), user
             )
         )
-        raw.execute(sql.SQL("GRANT SELECT ON matches TO {}").format(user))
-        # Müraciətlər: şəxsi qeydlər (note) xaric.
-        raw.execute(
-            sql.SQL(
-                "GRANT SELECT (id, vacancy_id, status, applied_at, status_changed_at) "
-                "ON applications TO {}"
-            ).format(user)
-        )
+        create_own_views(raw, user)
     return True
 
 

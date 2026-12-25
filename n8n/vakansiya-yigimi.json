@@ -27,7 +27,9 @@
         "url": "http://host.docker.internal:8000/collect",
         "options": {
           "timeout": 600000
-        }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
       "id": "5b0f6a52-0f0e-4c58-9a53-2f8a6f1c7d02",
       "name": "Yeni elanları yığ",

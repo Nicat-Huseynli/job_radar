@@ -3,12 +3,12 @@ from datetime import date
 
 from sqlalchemy.orm import Session
 
-from app.models import Profile, Vacancy
+from app.models import User, Vacancy
 
 
 def get_birth_year(db: Session) -> int | None:
-    profile = db.get(Profile, 1)
-    return profile.birth_year if profile else None
+    user = db.get(User, db.info["user_id"])
+    return user.birth_year if user else None
 
 
 def age_warning(vacancy: Vacancy, birth_year: int | None) -> str | None:

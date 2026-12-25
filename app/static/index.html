@@ -4,18 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>İş Radarı</title>
-  <script>
-    // Seçilmiş rejimi səhifə çəkilməzdən əvvəl qoyur ki, ekran yanıb-sönməsin.
-    document.documentElement.dataset.theme =
-      localStorage.getItem("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-  </script>
+  <script src="/static/theme.js"></script>
   <link rel="stylesheet" href="/static/panel.css">
 </head>
 <body>
   <header>
     <div class="bar">
       <h1>İş Radarı</h1>
-      <nav role="tablist" aria-label="Bölmələr">
+      <nav role="tablist" aria-label="Bölmələr" hidden>
         <button role="tab" data-tab="vacancies" aria-selected="true">Vakansiyalar</button>
         <button role="tab" data-tab="skills" aria-selected="false">Çatmayan bacarıqlar</button>
         <button role="tab" data-tab="plan" aria-selected="false">Öyrənmə planı</button>
@@ -24,10 +20,29 @@
         <button role="tab" data-tab="add" aria-selected="false">Əlavə et</button>
       </nav>
       <button id="theme" type="button"></button>
+      <button id="logout" type="button" hidden>Çıxış</button>
     </div>
   </header>
 
-  <main>
+  <!-- Girişdən əvvəl yalnız bu hissə görünür -->
+  <main id="auth" hidden>
+    <form id="auth-form" class="card stack">
+      <h2 id="auth-title"></h2>
+      <p id="auth-lead" class="muted"></p>
+      <label>İstifadəçi adı
+        <input id="auth-username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="30" required>
+      </label>
+      <label>Parol
+        <input id="auth-password" type="password" maxlength="128" required>
+      </label>
+      <label class="check"><input type="checkbox" id="auth-show"> Parolu göstər</label>
+      <p id="auth-error" class="bad" role="alert" hidden></p>
+      <button id="auth-submit" class="primary"></button>
+      <button id="auth-switch" type="button" class="link"></button>
+    </form>
+  </main>
+
+  <main id="panel" hidden>
     <section id="tab-vacancies" class="split">
       <div class="side">
         <figure class="radar-box">
@@ -103,6 +118,7 @@
     <section id="tab-add" class="columns" hidden>
       <form id="vacancy-form" class="card stack">
         <h2>Vakansiya əlavə et</h2>
+        <p class="muted">Vakansiyalar bütün istifadəçilər üçün ortaqdır. CV, bal, plan və müraciətləri isə yalnız sən görürsən.</p>
         <label>Vakansiyanın linki
           <input id="vacancy-url" type="url" placeholder="https://">
         </label>
@@ -139,6 +155,34 @@
         <p class="muted">Elanın yaş tələbi sənə uyğun deyilsə, xəbərdarlıq görünəcək. Bala təsir etmir, Gemini-yə göndərilmir.</p>
         <button>Yadda saxla</button>
       </form>
+
+      <section class="card stack">
+        <h2>Hesab</h2>
+        <p>Daxil olan: <strong id="account-name"></strong></p>
+        <details>
+          <summary>Parolu dəyiş</summary>
+          <form id="password-form" class="stack">
+            <input type="text" id="password-username" autocomplete="username" hidden>
+            <label>Hazırkı parol
+              <input id="password-current" type="password" autocomplete="current-password" maxlength="128" required>
+            </label>
+            <label>Yeni parol (ən azı 10 simvol)
+              <input id="password-new" type="password" autocomplete="new-password" minlength="10" maxlength="128" required>
+            </label>
+            <button>Dəyiş</button>
+          </form>
+        </details>
+        <details id="delete-account">
+          <summary>Hesabı sil</summary>
+          <form id="delete-form" class="stack">
+            <p>CV-n, balların, planın və müraciətlərin həmişəlik silinəcək.</p>
+            <label>Parolun
+              <input id="delete-password" type="password" autocomplete="current-password" maxlength="128" required>
+            </label>
+            <button class="danger">Həmişəlik sil</button>
+          </form>
+        </details>
+      </section>
       </div>
     </section>
   </main>

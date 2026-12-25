@@ -91,7 +91,7 @@ Sarı: insan. Mavi: Gemini. Yaşıl: kod və n8n.
 | CV-yə olmayan bacarıq düşür | Hazır CV yoxlanır, tapılsa verilmir. İl və rəqəmləri insan yoxlamalıdır |
 | Gemini təhlükəli SQL yazır | Sorğu yoxlanır, baza istifadəçisi yalnız oxuya bilir |
 | Saxta vakansiya | Şübhə əlamətləri elandan sitatla göstərilir. `normal` nəticəsi zəmanət deyil |
-| Şəxsi məlumat sızır | Açarlar `.env`-dədir, GitHub-a düşmür. CV mətni emal üçün Gemini API-yə göndərilir |
+| Şəxsi məlumat sızır | Hər kəs yalnız öz hesabını görür, parolun yalnız izi (hash) saxlanır. Açarlar `.env`-dədir, GitHub-a düşmür. CV mətni emal üçün Gemini API-yə göndərilir |
 | Gemini cavab vermir | Təkrar cəhd edilir, sonra aydın xəta göstərilir |
 
 ## 6. Pilot uğurlu sayılır, əgər

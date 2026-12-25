@@ -11,7 +11,8 @@ DATABASE_URL = (
 )
 
 # pool_pre_ping: hər sorğudan əvvəl bağlantının canlı olduğunu yoxlayır (baza yenidən başlayanda xəta verməsin).
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+# hide_parameters: xəta loguna CV mətni və parol izi kimi dəyərlər düşməsin.
+engine = create_engine(DATABASE_URL, pool_pre_ping=True, hide_parameters=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False)
 
 

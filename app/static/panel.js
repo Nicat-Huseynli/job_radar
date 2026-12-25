@@ -21,7 +21,7 @@ const KINDS = { technical: "Texniki", gap: "Boşluq", behavioral: "Davranış" }
 const RADAR_LIMIT = 24; // radarda ən yüksək ballı neçə vakansiya görünür
 
 const $ = (id) => document.getElementById(id);
-const state = { vacancies: [], selected: null };
+const state = { vacancies: [], selected: null, user: null };
 
 // ---------- Köməkçilər ----------
 
@@ -36,8 +36,11 @@ async function api(path, options = {}) {
   const response = await fetch(path, options);
   const data = await response.json().catch(() => null);
   if (!response.ok) {
+    if (response.status === 401 && state.user) location.reload(); // girişin vaxtı bitib: giriş səhifəsi açılır
     const detail = data?.detail;
-    throw new Error(typeof detail === "string" ? detail : `Xəta: ${response.status}`);
+    // Sahə düzgün yazılmayıbsa, səbəb siyahı kimi gəlir: birincisini göstəririk.
+    const message = Array.isArray(detail) ? detail[0]?.msg?.match(/^Value error, (.+)/)?.[1] : detail;
+    throw new Error(message || `Xəta: ${response.status}`);
   }
   return data;
 }
@@ -1114,7 +1117,8 @@ $("only-high").onchange = $("age-ok").onchange = $("level").onchange = () => {
 
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
-  $("theme").textContent = theme === "dark" ? "İşıqlı rejim" : "Qaranlıq rejim";
+  $("theme").textContent = theme === "dark" ? "İşıqlı" : "Qaranlıq";
+  $("theme").ariaLabel = `${$("theme").textContent} rejim`;
 }
 $("theme").onclick = () => {
   const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
@@ -1123,4 +1127,77 @@ $("theme").onclick = () => {
 };
 applyTheme(document.documentElement.dataset.theme);
 
-openTab("vacancies");
+// ---------- Hesab ----------
+
+function showLogin(register = false) {
+  $("auth").hidden = false;
+  $("auth-title").textContent = register ? "Hesab yarat" : "Daxil ol";
+  $("auth-lead").textContent = register
+    ? "Öz CV-ni yüklə, vakansiyalar sənə görə qiymətləndirilsin. Parol ən azı 10 simvol olsun və başqa saytda işlətdiyin parol olmasın."
+    : "CV-n, balların və müraciətlərin yalnız sənin hesabında görünür.";
+  $("auth-submit").textContent = register ? "Hesab yarat" : "Daxil ol";
+  $("auth-switch").textContent = register ? "Hesabım var, daxil olmaq istəyirəm" : "Hesabım yoxdur, yaratmaq istəyirəm";
+  $("auth-password").autocomplete = register ? "new-password" : "current-password";
+  $("auth-password").minLength = register ? 10 : 0;
+  $("auth-error").hidden = true;
+  $("auth-switch").onclick = () => showLogin(!register);
+  $("auth-form").onsubmit = (event) => {
+    event.preventDefault();
+    $("auth-error").hidden = true;
+    busy($("auth-submit"), "Yoxlanır…", async () => {
+      try {
+        const body = { username: $("auth-username").value, password: $("auth-password").value };
+        const user = await api(register ? "/auth/register" : "/auth/login", sendJson("POST", body));
+        $("auth-form").reset(); // parol səhifədə qalmasın
+        $("auth-password").type = "password";
+        await showPanel(user);
+      } catch (error) {
+        $("auth-error").textContent = error.message;
+        $("auth-error").hidden = false;
+      }
+    });
+  };
+  $("auth-username").focus();
+}
+
+$("auth-show").onchange = (event) => ($("auth-password").type = event.target.checked ? "text" : "password");
+
+async function showPanel(user) {
+  state.user = user;
+  $("auth").hidden = true;
+  $("panel").hidden = $("logout").hidden = document.querySelector("nav").hidden = false;
+  $("account-name").textContent = $("password-username").value = user.username;
+  // Bu ikisinin qadağasını API də yoxlayır, burada yalnız artıq düymələr gizlədilir.
+  $("collect-form").hidden = !user.is_owner;
+  $("delete-account").hidden = user.is_owner;
+  const hasCv = await api("/cv").then(() => true, () => false);
+  await openTab(hasCv ? "vacancies" : "add");
+  if (!hasCv) toast("Əvvəl CV-ni yüklə, sonra vakansiyalar sənə görə qiymətləndiriləcək.");
+}
+
+// Səhifəni təzələyirik ki, əvvəlki istifadəçinin məlumatı yaddaşda qalmasın.
+$("logout").onclick = () =>
+  busy($("logout"), "Çıxılır…", async () => {
+    await api("/auth/logout", { method: "POST" });
+    location.reload();
+  });
+
+$("password-form").onsubmit = (event) => {
+  event.preventDefault();
+  busy(event.submitter, "Dəyişir…", async () => {
+    await api("/auth/password", sendJson("PUT", { current: $("password-current").value, new: $("password-new").value }));
+    event.target.reset();
+    toast("Parol dəyişdi, başqa cihazlardakı girişlər bağlandı.");
+  });
+};
+
+$("delete-form").onsubmit = (event) => {
+  event.preventDefault();
+  if (!confirm("Hesab və bütün məlumatın həmişəlik silinsin?")) return;
+  busy(event.submitter, "Silinir…", async () => {
+    await api("/auth/me", sendJson("DELETE", { password: $("delete-password").value }));
+    location.reload();
+  });
+};
+
+api("/auth/me").then(showPanel, () => showLogin());

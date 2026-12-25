@@ -14,6 +14,7 @@ LTC Lab AI Engineer kursunun 2-ci ay layihəsi. Problemin necə seçildiyi və p
 
 ## Nə edir
 
+- **Hesablar:** hər kəs öz hesabını açıb öz CV-sini yükləyir. CV, bal, sənədlər, plan və müraciətlər yalnız sahibinə görünür, vakansiyalar hamı üçün ortaqdır.
 - **Vakansiya əlavəsi:** link və ya mətn verirsən, Gemini şirkəti, bacarıqları və maaşı ayırır. Eyni elan ikinci dəfə yazılmır.
 - **Avtomatik yığım:** jobsearch.az-da yeni proqramlaşdırma, data və AI elanlarını özü tapır (paneldən düymə ilə və ya n8n ilə gündə 2 dəfə).
 - **Uyğunluq balı:** CV ilə müqayisə, bildiyin və çatmayan bacarıqlar.
@@ -43,6 +44,8 @@ flowchart LR
 | Hissə | Fayl |
 |---|---|
 | Endpoint-lər | `app/main.py` |
+| Giriş, parol, icazələr | `app/auth.py`, `app/protection.py` |
+| Hər kəs yalnız öz məlumatını görür | `app/ownership.py` |
 | Cədvəllər və API formaları | `app/models.py`, `app/schemas.py` |
 | Linki oxumaq, mətndən məlumat ayırmaq | `app/page.py`, `app/extractor.py` |
 | Avtomatik yığım | `app/collector.py` |
@@ -65,22 +68,41 @@ Lazımdır: Docker Desktop və [Gemini API açarı](https://aistudio.google.com/
 1. `.env.example` faylının surətini `.env` adı ilə saxla, parolları və `GOOGLE_API_KEY`-i yaz.
 2. `docker compose up -d --build`
 3. Paneli aç: http://localhost:8000 (API sənədi: http://localhost:8000/docs)
-4. "Əlavə et" bölməsində CV-ni (PDF) yüklə, sonra vakansiya əlavə et.
+4. "Hesabım yoxdur, yaratmaq istəyirəm" düyməsi ilə qeydiyyatdan keç. **İlk hesab layihə sahibinin olur:** avtomatik yığım və Telegram onunla işləyir, login-dən əvvəl yığılmış məlumat da ona keçir.
+5. "Əlavə et" bölməsində CV-ni (PDF) yüklə, sonra vakansiya əlavə et.
+
+**n8n üçün açar:** n8n parolla yox, ayrıca açarla girir.
+
+1. Açar yarat: `docker compose exec api python -c "import secrets; print(secrets.token_urlsafe(32))"`
+2. Onu `.env`-də `N8N_TOKEN=` sətrinə yaz və `docker compose up -d` işlət.
+3. n8n-də "Header Auth" credential yarat: Name `X-Radar-Token`, Value həmin açar. Onu bütün HTTP Request node-larında seç.
+
+Bu açarla yalnız yığım, qiymətləndirmə və xəbərdarlıqlar işləyir, CV və müraciətlərin siyahısı açılmır.
 
 **Telegram (istəyə bağlı):** n8n-də `n8n/telegram-xeberdarliq.json` faylını import et, Telegram node-unda bot tokenini credential kimi əlavə et və `CHAT_ID_BURA` yerinə öz chat ID-ni yaz. Bunu yalnız n8n-in içində et, fayla yazma. n8n Docker-də deyilsə, `host.docker.internal` yerinə `localhost` yaz.
 
 **Avtomatik yığım (istəyə bağlı):** `n8n/vakansiya-yigimi.json` faylını import edib aktivləşdir. Hansı elanların seçildiyi `app/collector.py`-dəki `KEYWORDS` siyahısındadır.
 
+**Parol unudulub:** `docker compose exec api python -m app.reset_password istifadeci_adi`
+
 ## Təhlükəsizlik
 
-- Açar və parollar yalnız `.env`-dədir, GitHub-a düşmür.
+- API açarları və baza parolları yalnız `.env`-dədir, GitHub-a düşmür.
+- İstifadəçinin parolu heç yerdə açıq saxlanmır: bazada yalnız Argon2 izi (hash) olur. Loga və xəta mesajına yazılmır.
+- Giriş açarı HttpOnly cookie-dədir (JavaScript oxuya bilmir), 14 gün işləyir, bazada yalnız izi saxlanır. Parol dəyişəndə bütün girişlər bağlanır.
+- 5 səhv paroldan sonra həmin ad 15 dəqiqə bağlanır.
+- Yeni yazılan endpoint də daxil olmaqla hər şey giriş tələb edir. Girişsiz açılanlar `app/auth.py`-dəki `PUBLIC_PATHS` siyahısındadır.
+- Şəxsi cədvəllərin sorğularına istifadəçi filtri avtomatik əlavə olunur. Sual-cavabdakı SQL də yalnız sual verənin ballarını və müraciətlərini görür, cache hər istifadəçi üçün ayrıdır.
 - Gemini-nin yazdığı SQL əvvəl yoxlanır, sonra yalnız oxuya bilən `radar_ro` istifadəçisi ilə işləyir.
 - Link oxunanda daxili ünvanlar bağlanır, saytın `robots.txt` faylına əməl olunur. Avtomatik yığım yalnız jobsearch.az-ın sitemap faylından istifadə edir, səhifələr arasında 3 saniyə gözləyir.
 - Yaradılan CV-də çatmayan bacarıq adı görünsə, CV verilmir.
 
 ## Məhdudiyyətlər
 
-- Bir istifadəçi üçündür və girişi (login) yoxdur. Olduğu kimi internetə çıxarmaq olmaz.
+- İnternetə çıxarmaq üçün HTTPS lazımdır (onda `.env`-də `COOKIE_SECURE=1`). HTTPS olmasa, parol şəbəkədə açıq gedir.
+- Bütün hesablar eyni Gemini açarının limitindən istifadə edir, hesab başına limit yoxdur. Yeni qeydiyyatı bağlamaq üçün: `REGISTRATION_OPEN=0`.
+- Telegram xəbərləri yalnız layihə sahibinə gedir.
+- CV mətni bazada şifrələnmir: bazaya girişi olan adam (layihə sahibi) onu oxuya bilər.
 - CV və vakansiya mətni emal üçün Gemini API-yə göndərilir.
 - Yaradılan CV-də illəri, rəqəmləri və layihələri kod yoxlamır. Göndərməzdən əvvəl oxumaq lazımdır.
 - `normal` nəticəsi vakansiyanın etibarlı olduğuna zəmanət vermir.

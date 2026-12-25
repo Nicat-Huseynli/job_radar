@@ -3,7 +3,7 @@ services:
     image: pgvector/pgvector:pg17
     env_file: .env
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432" # baza yalnız bu kompüterdən açılır
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

@@ -55,6 +55,7 @@ Table vacancies(id, title, company, skills text[], salary_min int, salary_max in
                 currency, is_remote bool, location, seniority text, experience_min int,
                 experience_max int, age_min int, age_max int, source_url, created_at,
                 suspicion_level text, suspicion_score int 0-100)
+matches and applications contain only the rows of the person who asks.
 Table matches(id, vacancy_id -> vacancies.id, cv_id, score int 0-100,
               coverage float, similarity float,
               matched text[], missing text[], created_at)
@@ -88,7 +89,7 @@ def build_sql_chain(llm=None):
 
 FORBIDDEN = re.compile(
     r"\b(insert|update|delete|drop|alter|create|grant|revoke|truncate|copy|call|do|"
-    r"execute|vacuum|set|pg_[a-z_]+|information_schema)\b",
+    r"execute|vacuum|set|set_config|current_setting|pg_[a-z_]+|information_schema)\b",
     re.IGNORECASE,
 )
 MAX_ROWS = 50
