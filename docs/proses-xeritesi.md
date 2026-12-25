@@ -49,7 +49,7 @@ Darboğaz seçimdir, ona görə pilot əvvəl onu həll edir. Qalan hissələr b
 
 | Pilotda var | Pilotda yoxdur, səbəbi |
 |---|---|
-| Mətn və ya linklə elan əlavə etmək, jobsearch.az-dan avtomatik yığım | Bütün saytlardan yığım: bəzi saytların qaydaları bota icazə vermir |
+| Mətn və ya linklə elan əlavə etmək, üç saytda CV-yə görə axtarış | Bütün saytlarda axtarış: bəzi saytların qaydaları bota icazə vermir |
 | 0-100 uyğunluq balı, çatmayan bacarıqlar | Avtomatik müraciət göndərmək: son qərar insanda qalmalıdır |
 | Müsahibə sualları, uyğun CV, məktub | Bir neçə istifadəçi: pilot bir nəfər üçündür |
 | Telegram xəbərdarlığı, müraciət izləyicisi | Serverdə yerləşdirmə: hazırda öz kompüterimdə işləyir |
@@ -59,7 +59,7 @@ Darboğaz seçimdir, ona görə pilot əvvəl onu həll edir. Qalan hissələr b
 ```mermaid
 flowchart TD
     A[İnsan: linki və ya mətni əlavə edir] --> B[Gemini: şirkət, bacarıq, maaşı ayırır]
-    N[Kod: jobsearch.az-da yeni elan tapır] --> B
+    N[Kod: saytlarda CV-yə uyğun elan tapır] --> B
     B --> C{Kod: bazada var?}
     C -->|Hə| D[Təkrar yazılmır]
     C -->|Yox| E[Gemini: şübhəli əlamətləri axtarır]

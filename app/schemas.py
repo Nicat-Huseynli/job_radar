@@ -350,11 +350,18 @@ class RolesIn(BaseModel):
     titles: list[str] = Field(max_length=20)  # saxlanılan vəzifələr, qalanları silinir
 
 
+class FoundOut(BaseModel):
+    at: datetime
+    ids: list[int]  # axtarış vaxtı saytlarda olan uyğun vakansiyalar
+
+
 class CollectOut(BaseModel):
     added: list[str]  # əlavə olunan vakansiyaların adları
+    read: int  # bu dəfə açılan səhifələr
     duplicates: int
     expired: int  # son müraciət tarixi keçib
-    waiting: int  # növbəti yığıma qalan uyğun linklər
+    unclear: int  # tələbləri yazılmayıb
+    waiting: int  # növbəti axtarışa qalan uyğun linklər
     errors: list[str]
 
 

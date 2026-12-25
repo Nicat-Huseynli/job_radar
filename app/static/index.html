@@ -43,17 +43,31 @@
   </main>
 
   <main id="panel" hidden>
-    <section id="tab-vacancies" class="split">
+    <section id="tab-vacancies">
+      <form id="collect-form" class="card">
+        <div>
+          <h2>İnternetdə CV-mə uyğun iş axtar</h2>
+          <p class="muted">jobsearch.az, edumap.az və smartjob.az saytlarında bu vəzifələrin elanlarını axtarır:</p>
+          <div id="roles"></div>
+        </div>
+        <button class="primary">İnternetdə axtar</button>
+        <div id="collect-result" aria-live="polite"></div>
+      </form>
+      <div class="split">
       <div class="side">
         <figure class="radar-box">
           <div id="radar" class="radar"></div>
           <figcaption id="radar-caption"></figcaption>
         </figure>
+        <select id="scope" aria-label="Haradan" hidden>
+          <option value="found">Son internet axtarışı</option>
+          <option value="all">Bazadakı bütün vakansiyalar</option>
+        </select>
         <div class="toolbar">
           <select id="fit" aria-label="CV-yə uyğunluq">
             <option value="40">CV-mə uyğun olanlar</option>
             <option value="70">Yalnız 70 və yuxarı</option>
-            <option value="0">Bütün vakansiyalar</option>
+            <option value="0">Bal fərq etmir</option>
           </select>
           <span id="vacancy-count" class="muted"></span>
         </div>
@@ -68,6 +82,7 @@
         <ul id="vacancy-list" class="list"></ul>
       </div>
       <article id="vacancy-detail" class="card"></article>
+      </div>
     </section>
 
     <section id="tab-skills" hidden>
@@ -133,14 +148,6 @@
       </form>
 
       <div class="add-side">
-      <form id="collect-form" class="card stack">
-        <h2>Avtomatik yığım</h2>
-        <p class="muted">CV-nə uyğun vəzifələri tapır və jobsearch.az-da yalnız onları axtarır. Bir dəfəyə ən çoxu 10 elan oxuyur, 1-3 dəqiqə çəkə bilər.</p>
-        <div id="roles"></div>
-        <button>Yeni elanları gətir</button>
-        <div id="collect-result" aria-live="polite"></div>
-      </form>
-
       <form id="cv-form" class="card stack">
         <h2>CV</h2>
         <p id="cv-info"></p>

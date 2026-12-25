@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 
-from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import delete, func, select, text
@@ -20,7 +20,7 @@ from app.applications import REMINDER_DAYS, due_reminders, list_applications, no
 from app import coach, learned
 from app.dedupe import find_duplicate
 from app.cache import bump_version, cache_get, cache_set
-from app.collector import collect
+from app.collector import MAX_PAGES, collect, online_now
 from app.cv import pdf_to_text, split_text
 from app.embeddings import embed, embed_many, embed_question, vacancy_text
 from app.rag import build_answer_chain, format_context, retrieve
@@ -46,7 +46,7 @@ from app.router import (
 )
 from app.skills import normalize_skills
 from app.suspicion import build_suspicion_chain, check_text
-from app.schemas import CoachIn, CoachOut, CollectOut, CvLineOut, RoleOut, RolesIn, LearnedChange, LearnedIn, LearnedList, WeekRef, LessonIn, ProfileIn, PlanIn, PlanOut, TaskPatchIn, TaskRef, AlertOut, ProcessNewOut, ApplicationIn, ApplicationOut, ApplicationStatus, CheckTextRequest, SuspicionOut, VacancySuspicionOut, DocumentOut, InterviewOut, ChatRequest, ChatResponse, MatchOut, MissingSkill, AskRequest, AskResponse, AskSource, CvOut, ExtractRequest, ExtractResult, VacancyCreate, VacancyOut
+from app.schemas import CoachIn, CoachOut, CollectOut, CvLineOut, FoundOut, RoleOut, RolesIn, LearnedChange, LearnedIn, LearnedList, WeekRef, LessonIn, ProfileIn, PlanIn, PlanOut, TaskPatchIn, TaskRef, AlertOut, ProcessNewOut, ApplicationIn, ApplicationOut, ApplicationStatus, CheckTextRequest, SuspicionOut, VacancySuspicionOut, DocumentOut, InterviewOut, ChatRequest, ChatResponse, MatchOut, MissingSkill, AskRequest, AskResponse, AskSource, CvOut, ExtractRequest, ExtractResult, VacancyCreate, VacancyOut
 
 
 @asynccontextmanager
@@ -60,6 +60,8 @@ async def lifespan(app: FastAPI):
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS embedding vector(768)"))
         conn.execute(text("ALTER TABLE cvs ADD COLUMN IF NOT EXISTS skills text[]"))
         conn.execute(text("ALTER TABLE cvs ADD COLUMN IF NOT EXISTS roles jsonb"))
+        conn.execute(text("ALTER TABLE cvs ADD COLUMN IF NOT EXISTS found jsonb"))
+        conn.execute(text("ALTER TABLE seen_links ADD COLUMN IF NOT EXISTS vacancy_id integer REFERENCES vacancies(id) ON DELETE SET NULL"))
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS suspicion_level varchar(20)"))
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS suspicion_score integer"))
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS suspicion_signals jsonb"))
@@ -226,14 +228,21 @@ def extract_vacancy(req: ExtractRequest, db: Session = Depends(get_db)):
     return save_vacancy(db, raw_text, req.source_url)
 
 
-def save_vacancy(db: Session, raw_text: str, source_url: str | None) -> ExtractResult:
-    """Mətni Gemini ilə oxuyur, dublikat deyilsə bazaya yazır."""
+def save_vacancy(db: Session, raw_text: str, source_url: str | None, need_skills: bool = False) -> ExtractResult:
+    """Mətni Gemini ilə oxuyur, dublikat deyilsə bazaya yazır.
+
+    need_skills: tələbləri yazılmayan elanı qəbul etmir, onun balı təsadüfi çıxardı.
+    """
     try:
         extracted = get_chain().invoke({"text": raw_text})
         extracted.skills = normalize_skills(extracted.skills)
+        if need_skills and not extracted.skills:
+            raise PageError("Elanda texniki tələblər yazılmayıb.")
         embedding = embed(
             vacancy_text(extracted.title, extracted.company, extracted.skills, raw_text)
         )
+    except PageError:
+        raise
     except Exception as e:
         # Gemini cavab verməsə, 500 əvəzinə aydın 502 xətası qaytarırıq.
         raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
@@ -770,41 +779,65 @@ def search_words(db: Session) -> set[str]:
     return {word for role in roles for word in role["words"]}
 
 
-def everyones_words(db: Session) -> tuple[set[str], list[str]]:
-    """n8n üçün: CV-si olan hər kəsin axtarış sözləri birlikdə. Birində xəta olsa, qalanları davam edir."""
-    words, errors = set(), []
+def everyones_words(db: Session) -> tuple[dict[int, set[str]], list[str]]:
+    """n8n üçün: CV-si olan hər istifadəçinin axtarış sözləri. Birində xəta olsa, qalanları davam edir."""
+    words, errors = {}, []
     for user_id in db.scalars(select(User.id)).all():
         with SessionLocal() as own:
             own.info["user_id"] = user_id
             try:
                 if own.scalar(select(Cv.id)):
-                    words |= search_words(own)
+                    words[user_id] = search_words(own)
             except HTTPException as e:
                 errors.append(str(e.detail))
     return words, errors
+
+
+def save_found(user_id: int, words: set[str]) -> None:
+    """Bu dəqiqə saytlarda olan uyğun vakansiyaları istifadəçinin CV-sində qeyd edir."""
+    with SessionLocal() as own:
+        own.info["user_id"] = user_id
+        cv = own.scalar(select(Cv).order_by(Cv.id.desc()))
+        if cv:
+            cv.found = {"at": now().isoformat(), "ids": online_now(own, words)}
+            own.commit()
 
 
 collect_lock = Lock()
 
 
 @app.post("/collect", response_model=CollectOut)
-def collect_vacancies(request: Request, db: Session = Depends(get_db)):
-    """jobsearch.az-dan CV-yə uyğun yeni elanları gətirir. Balı sonra /process-new hesablayır."""
-    words, errors = everyones_words(db) if request.state.by_n8n else (search_words(db), [])
-    if not words:
+def collect_vacancies(
+    request: Request, limit: int = Query(MAX_PAGES, ge=1, le=MAX_PAGES), db: Session = Depends(get_db)
+):
+    """Vakansiya saytlarında CV-yə uyğun yeni elanları axtarır. Balı sonra /process-new hesablayır."""
+    if request.state.by_n8n:
+        words, errors = everyones_words(db)
+    else:
+        words, errors = {db.info["user_id"]: search_words(db)}, []
+    all_words = set().union(*words.values())
+    if not all_words:
         raise HTTPException(status_code=409, detail=errors[0] if errors else "Axtarılan vəzifə yoxdur. Vəzifələri CV-dən yenidən tap.")
     if not collect_lock.acquire(blocking=False):
-        raise HTTPException(status_code=409, detail="Yığım artıq gedir, bir az gözlə.")
+        raise HTTPException(status_code=409, detail="Hazırda başqa axtarış gedir, bir az sonra yoxla.")
 
-    def save(raw_text: str, url: str) -> tuple[str, bool]:
-        result = save_vacancy(db, raw_text, url)
-        return result.vacancy.title, result.duplicate
+    def save(raw_text: str, url: str) -> tuple[int, str, bool]:
+        result = save_vacancy(db, raw_text, url, need_skills=True)
+        return result.vacancy.id, result.vacancy.title, result.duplicate
 
     try:
-        found = collect(db, words, save)
-        return {**found, "errors": errors + found["errors"]}
+        result = collect(db, all_words, save, limit)
+        for user_id, own_words in words.items():
+            save_found(user_id, own_words)
+        return {**result, "errors": errors + result["errors"]}
     finally:
         collect_lock.release()
+
+
+@app.get("/found", response_model=FoundOut | None)
+def get_found(db: Session = Depends(get_db)):
+    """Son internet axtarışının nəticəsi. Hələ axtarılmayıbsa, null qaytarır."""
+    return db.scalar(select(Cv.found).order_by(Cv.id.desc()))
 
 
 @app.get("/alerts", response_model=list[AlertOut])

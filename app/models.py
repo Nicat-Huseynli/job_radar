@@ -82,7 +82,8 @@ class Cv(Owned, Base):
     filename: Mapped[str] = mapped_column(String(255))
     text: Mapped[str] = mapped_column(Text)
     skills: Mapped[list[str] | None] = mapped_column(ARRAY(String))  # ilk balda çıxarılır
-    roles: Mapped[list | None] = mapped_column(JSONB)  # axtarılan vəzifələr (roles.py), ilk yığımda tapılır
+    roles: Mapped[list | None] = mapped_column(JSONB)  # axtarılan vəzifələr (roles.py), ilk axtarışda tapılır
+    found: Mapped[dict | None] = mapped_column(JSONB)  # son internet axtarışı: vaxtı və vakansiya nömrələri
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -214,8 +215,10 @@ class SeenLink(Base):
     __tablename__ = "seen_links"
 
     url: Mapped[str] = mapped_column(String(1000), primary_key=True)
-    status: Mapped[str] = mapped_column(String(20))  # əlavə olundu, dublikat, vaxtı keçib, açılmadı
+    status: Mapped[str] = mapped_column(String(20))  # əlavə olundu, dublikat, vaxtı keçib, tələb yoxdur, açılmadı
     tries: Mapped[int] = mapped_column(Integer, default=0)
+    # Eyni elan başqa saytda əvvəl tapılıbsa, bazadakı həmin vakansiya
+    vacancy_id: Mapped[int | None] = mapped_column(ForeignKey("vacancies.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

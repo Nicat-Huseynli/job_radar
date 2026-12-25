@@ -21,7 +21,7 @@ MAX_REDIRECTS = 5
 NOISE_TAGS = ["script", "style", "noscript", "template", "svg", "nav", "header", "footer", "aside", "form"]
 # Bu başlıqdan sonra başqa elanlar gəlir, onların bacarıqları qarışmasın deyə kəsirik.
 SIMILAR_JOBS = re.compile(
-    r"^\s*(oxşar (vakansiyalar|elanlar)|bənzər (vakansiyalar|elanlar)|similar (jobs|vacancies)|похожие вакансии)\s*:?\s*$",
+    r"^\s*(oxşar (vakansiyalar|elanlar)|bənzər (vakansiyalar|elanlar)|bu elanlar da maraqlı ola bilər|digər elanlar|similar (jobs|vacancies)|похожие вакансии)\s*:?\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
 

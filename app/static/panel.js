@@ -21,7 +21,7 @@ const KINDS = { technical: "Texniki", gap: "Boşluq", behavioral: "Davranış" }
 const RADAR_LIMIT = 24; // radarda ən yüksək ballı neçə vakansiya görünür
 
 const $ = (id) => document.getElementById(id);
-const state = { vacancies: [], selected: null, user: null };
+const state = { vacancies: [], selected: null, user: null, found: null }; // found: son internet axtarışı
 
 // ---------- Köməkçilər ----------
 
@@ -76,8 +76,8 @@ async function busy(button, label, work) {
 
 // Yalnız http(s) linkləri açılır.
 function safeLink(url) {
-  return /^https?:\/\//i.test(url || "")
-    ? el("a", { href: url, target: "_blank", rel: "noopener noreferrer", textContent: "Elana bax" })
+  return /^https?:\/\//i.test(url || "") && URL.canParse(url)
+    ? el("a", { href: url, target: "_blank", rel: "noopener noreferrer", textContent: `Elana bax: ${new URL(url).hostname.replace(/^www\./, "")}` })
     : null;
 }
 
@@ -91,11 +91,16 @@ function band(score) {
 // ---------- Vakansiyalar ----------
 
 async function loadVacancies() {
-  const [vacancies, matches, applications] = await Promise.all([
+  const [found, roles, vacancies, matches, applications] = await Promise.all([
+    api("/found"),
+    api("/roles"),
     api("/vacancies"),
     api("/matches?limit=1000"),
     api("/applications"),
   ]);
+  state.found = found;
+  $("scope").hidden = !found;
+  renderRoles(roles);
   const matchById = new Map(matches.map((m) => [m.vacancy_id, m]));
   const applicationById = new Map(applications.map((a) => [a.vacancy_id, a]));
   state.vacancies = vacancies
@@ -115,6 +120,7 @@ function selectVacancy(id) {
 
 // Başqa bölmədən vakansiyanı açır.
 function resetFilters() {
+  $("scope").value = "all";
   $("fit").value = "0"; // yeni əlavə olunan vakansiya balı az olsa da görünsün
   $("level").value = "";
   $("age-ok").checked = false;
@@ -192,15 +198,16 @@ function renderList() {
   const levels = $("level").value;
   $("age-filter").hidden = !state.vacancies.some((v) => v.age_warning);
   if ($("age-filter").hidden) $("age-ok").checked = false;
-  const visible = state.vacancies.filter(
+  const online = state.found && $("scope").value === "found" ? new Set(state.found.ids) : null;
+  const pool = online ? state.vacancies.filter((v) => online.has(v.id)) : state.vacancies;
+  const visible = pool.filter(
     (v) =>
       (v.match?.score ?? 100) >= Number($("fit").value) && // balı hələ yoxdursa, gizlətmirik
       (!$("age-ok").checked || !v.age_warning) &&
       (!levels || levels.split(" ").includes(v.seniority)),
   );
   if (!visible.some((v) => v.id === state.selected)) state.selected = visible[0]?.id ?? null;
-  const hidden = state.vacancies.length - visible.length;
-  $("vacancy-count").textContent = hidden ? `${visible.length} / ${state.vacancies.length}` : `${visible.length} vakansiya`;
+  $("vacancy-count").textContent = visible.length < pool.length ? `${visible.length} / ${pool.length}` : `${visible.length} vakansiya`;
   renderRadar(visible);
   $("vacancy-list").replaceChildren(
     ...visible.map((v) => {
@@ -256,7 +263,7 @@ function renderDetail() {
   if (!v) {
     const message = state.vacancies.length
       ? "Bu filtrə uyğun vakansiya yoxdur."
-      : "Hələ vakansiya yoxdur. “Əlavə et” bölməsindən birincisini yapışdır.";
+      : "Hələ vakansiya yoxdur. Yuxarıdakı “İnternetdə axtar” düyməsini bas.";
     box.replaceChildren(el("p", { className: "muted", textContent: message }));
     return;
   }
@@ -1013,7 +1020,6 @@ $("chat-examples").onclick = (event) => {
 // ---------- Əlavə et ----------
 
 async function loadCv() {
-  renderRoles(await api("/roles"));
   $("birth-year").value = (await api("/profile")).birth_year ?? "";
   const { learned } = await api("/learned-skills");
   $("cv-learned").replaceChildren(...(learned.length ? [el("p", { className: "title", textContent: "Plandan əlavə olunanlar" })] : []), ...learned.map(learnedRow));
@@ -1044,7 +1050,7 @@ $("vacancy-form").onsubmit = (event) => {
 // Axtarılan vəzifələr CV-dən tapılır. İstəmədiyini siyahıdan çıxarmaq olur.
 function renderRoles(roles) {
   if (!roles) {
-    $("roles").replaceChildren(el("p", { className: "small", textContent: "Vəzifələr ilk axtarışda CV-ndən tapılacaq." }));
+    $("roles").replaceChildren(el("p", { className: "small", textContent: "Vəzifələr CV-ndən ilk axtarışda tapılacaq." }));
     return;
   }
   const again = el("button", { type: "button", className: "link", textContent: "CV-dən yenidən tap" });
@@ -1059,25 +1065,45 @@ function renderRoles(roles) {
     return el("li", { title: `Elanın adında axtarılır: ${role.words.join(", ")}` }, role.title, remove);
   });
   $("roles").replaceChildren(
-    el("p", { className: "title", textContent: roles.length ? "CV-nə görə axtarılır" : "Axtarılan vəzifə qalmayıb" }),
+    roles.length ? "" : el("p", { className: "title", textContent: "Axtarılan vəzifə qalmayıb" }),
     el("ul", { className: "tags" }, ...items),
     again,
   );
 }
 
+const SEARCH_STEP = 3; // hər sorğuda neçə elan oxunur ki, nəticələr hissə-hissə görünsün
+const SEARCH_PAGES = 12; // bir axtarışda ən çoxu
+
 $("collect-form").onsubmit = (event) => {
   event.preventDefault();
-  busy(event.submitter, "Elanlar oxunur…", async () => {
+  const button = event.submitter;
+  busy(button, "Saytlar yoxlanır…", async () => {
     $("collect-result").replaceChildren();
-    const found = await api("/collect", { method: "POST" });
-    const { errors } = await api("/process-new", { method: "POST" });
-    renderRoles(await api("/roles"));
-    const problems = [...found.errors, ...errors];
+    const total = { read: 0, added: 0, expired: 0, unclear: 0, waiting: 0 };
+    const problems = new Set();
+    while (total.read < SEARCH_PAGES) {
+      const step = await api(`/collect?limit=${SEARCH_STEP}`, { method: "POST" });
+      total.waiting = step.waiting;
+      total.added += step.added.length;
+      for (const key of ["read", "expired", "unclear"]) total[key] += step[key];
+      const { errors } = await api("/process-new", { method: "POST" });
+      [...step.errors, ...errors].forEach((error) => problems.add(error));
+      $("scope").value = "found";
+      await loadVacancies();
+      button.textContent = `Axtarılır… ${total.read} elan oxundu`;
+      if (!step.waiting || !step.read || errors.length || step.errors.some((error) => error.startsWith("Gemini"))) break;
+    }
+    const fits = state.vacancies.filter((v) => state.found?.ids.includes(v.id) && v.match?.score >= 40).length;
+    const notes = [
+      `${total.read} yeni elan oxundu`,
+      total.expired ? `${total.expired} elanın vaxtı keçib` : "",
+      total.unclear ? `${total.unclear} elanda tələblər yazılmayıb` : "",
+      total.waiting ? `${total.waiting} elan qalıb, davam etmək üçün yenidən bas` : "",
+    ];
     $("collect-result").replaceChildren(
-      el("p", { className: "title", textContent: found.added.length ? `${found.added.length} yeni vakansiya əlavə olundu` : "Yeni vakansiya əlavə olunmadı" }),
-      ...(found.added.length ? [el("ul", {}, ...found.added.map((title) => el("li", { textContent: title })))] : []),
-      el("p", { className: "small", textContent: `Vaxtı keçib: ${found.expired}. Bazada var: ${found.duplicates}. Növbəti dəfəyə qalıb: ${found.waiting}.` }),
-      ...(problems.length ? [el("p", { className: "bad", textContent: problems[0] })] : []),
+      el("p", { className: "title", textContent: `Hazırda saytlarda sənə uyğun ${fits} vakansiya var` }),
+      el("p", { className: "small", textContent: `${notes.filter(Boolean).join(". ")}.` }),
+      ...[...problems].slice(0, 3).map((text) => el("p", { className: "small bad", textContent: text })),
     );
   });
 };
@@ -1137,7 +1163,7 @@ async function openTab(name) {
 document.querySelector("nav").onclick = (event) => {
   if (event.target.dataset.tab) openTab(event.target.dataset.tab);
 };
-$("fit").onchange = $("age-ok").onchange = $("level").onchange = () => {
+$("scope").onchange = $("fit").onchange = $("age-ok").onchange = $("level").onchange = () => {
   renderList();
   renderDetail();
 };
