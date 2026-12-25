@@ -58,6 +58,7 @@ class VacancyOut(VacancyCreate):
     suspicion_level: str | None = None  # "normal", "diqqət", "şübhəli"; None: yoxlanmayıb
     suspicion_signals: list["SuspicionSignal"] | None = None
     age_warning: str | None = None  # yaş tələbi sənə uyğun deyilsə, səbəbi
+    level_warning: str | None = None  # elanın səviyyəsi səninkindən fərqlidirsə
 
 
 class ExtractResult(BaseModel):
@@ -199,6 +200,7 @@ class ProcessNewOut(BaseModel):
 
 class ProfileIn(BaseModel):
     birth_year: int | None = Field(None, ge=1940, le=2015)  # boş göndərilsə, silinir
+    level: Literal["intern", "junior", "middle", "senior"] | None = None  # boşdursa, CV-dən tapılır
 
 
 class PlanIn(BaseModel):

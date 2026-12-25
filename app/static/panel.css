@@ -91,7 +91,8 @@ input[type="file"] { display: block; margin-top: 6px; max-width: 100%; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; justify-items: start; }
 .stack > * { margin: 0; }
 .stack label { width: 100%; font-weight: 650; }
-.stack label input, .stack label textarea { font-weight: 450; margin-top: 6px; }
+.stack label select { display: block; width: 100%; }
+.stack label input, .stack label textarea, .stack label select { font-weight: 450; margin-top: 6px; }
 
 /* Radar: mərkəzə nə qədər yaxındırsa, vakansiya o qədər uyğundur. Dairələr bal 70 və 40-dır (panel.js-dəki distance ilə eyni). */
 .radar-box { margin: 0 0 18px; background: #04322b; border-radius: 20px; padding: 18px; color: #ffffff; }
@@ -109,7 +110,7 @@ figcaption { margin-top: 14px; min-height: 3.1em; text-align: center; }
 /* Vakansiya siyahısı */
 .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
 .add-side { display: grid; gap: 24px; }
-#age-filter { margin-bottom: 12px; }
+#age-filter, #level-filter { margin-bottom: 12px; }
 #level, #scope { width: 100%; margin-bottom: 12px; }
 #collect-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 24px; align-items: center; margin-bottom: 24px; }
 #collect-form .primary { font-size: 19px; padding: 14px 26px; }

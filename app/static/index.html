@@ -71,6 +71,7 @@
           </select>
           <span id="vacancy-count" class="muted"></span>
         </div>
+        <label class="check" id="level-filter" hidden><input type="checkbox" id="level-ok"> Səviyyəsi uyğun olmayanları gizlət</label>
         <label class="check" id="age-filter" hidden><input type="checkbox" id="age-ok"> Yaşı uyğun olmayanları gizlət</label>
         <select id="level" aria-label="Səviyyə">
           <option value="">Bütün səviyyələr</option>
@@ -160,11 +161,20 @@
       </form>
 
       <form id="profile-form" class="card stack">
-        <h2>Yaş</h2>
+        <h2>Səviyyə və yaş</h2>
+        <label>Səviyyən
+          <select id="my-level">
+            <option value="">CV-dən özü tapsın</option>
+            <option value="intern">Intern</option>
+            <option value="junior">Junior</option>
+            <option value="middle">Middle</option>
+            <option value="senior">Senior</option>
+          </select>
+        </label>
         <label>Doğum ilin
           <input id="birth-year" type="number" min="1940" max="2015" placeholder="Məsələn: 2000">
         </label>
-        <p class="muted">Elanın yaş tələbi sənə uyğun deyilsə, xəbərdarlıq görünəcək. Bala təsir etmir, Gemini-yə göndərilmir.</p>
+        <p class="muted">Elanın səviyyəsi və ya yaş tələbi sənə uyğun deyilsə, xəbərdarlıq görünəcək. Bala təsir etmir. Doğum ilin Gemini-yə göndərilmir.</p>
         <button>Yadda saxla</button>
       </form>
 

@@ -33,6 +33,7 @@ from app.links import make_links
 from app.models import EXTRACT_VERSION, Application, CoachChat, Cv, CvChunk, Document, InterviewPrep, LearnedSkill, LearningPlan, Match, User, Vacancy
 from app.ownership import add_user_columns
 from app.extractor import build_chain
+from app.level import build_level_chain, get_level, level_warning
 from app.page import PageError, fetch_vacancy_text
 from app.db_readonly import ensure_readonly_role, readonly_engine, run_readonly
 from app.protection import protect
@@ -60,6 +61,7 @@ async def lifespan(app: FastAPI):
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS embedding vector(768)"))
         conn.execute(text("ALTER TABLE cvs ADD COLUMN IF NOT EXISTS skills text[]"))
         conn.execute(text("ALTER TABLE cvs ADD COLUMN IF NOT EXISTS roles jsonb"))
+        conn.execute(text("ALTER TABLE cvs ADD COLUMN IF NOT EXISTS level varchar(20)"))
         conn.execute(text("ALTER TABLE cvs ADD COLUMN IF NOT EXISTS found jsonb"))
         conn.execute(text("ALTER TABLE seen_links ADD COLUMN IF NOT EXISTS vacancy_id integer REFERENCES vacancies(id) ON DELETE SET NULL"))
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS suspicion_level varchar(20)"))
@@ -152,6 +154,11 @@ def get_cv_chain():
 
 
 @lru_cache
+def get_level_chain():
+    return build_level_chain()
+
+
+@lru_cache
 def get_roles_chain():
     return build_roles_chain()
 
@@ -190,23 +197,28 @@ def create_vacancy(data: VacancyCreate, db: Session = Depends(get_db)):
 
 @app.get("/vacancies", response_model=list[VacancyOut])
 def list_vacancies(db: Session = Depends(get_db)):
-    birth_year = get_birth_year(db)
+    birth_year, level = get_birth_year(db), get_level(db)
     vacancies = db.scalars(select(Vacancy).order_by(Vacancy.created_at.desc())).all()
     return [
-        VacancyOut.model_validate(v).model_copy(update={"age_warning": age_warning(v, birth_year)})
+        VacancyOut.model_validate(v).model_copy(
+            update={"age_warning": age_warning(v, birth_year), "level_warning": level_warning(v, level)}
+        )
         for v in vacancies
     ]
 
 
 @app.get("/profile", response_model=ProfileIn)
 def get_profile(db: Session = Depends(get_db)):
-    return ProfileIn(birth_year=get_birth_year(db))
+    return ProfileIn(birth_year=get_birth_year(db), level=get_level(db))
 
 
 @app.put("/profile", response_model=ProfileIn)
 def save_profile(req: ProfileIn, db: Session = Depends(get_db)):
-    """Doğum ilini saxlayır. Yalnız öz bazanda qalır, Gemini-yə göndərilmir."""
+    """Doğum ilini və səviyyəni saxlayır. Doğum ili yalnız öz bazanda qalır, Gemini-yə göndərilmir."""
     db.get(User, db.info["user_id"]).birth_year = req.birth_year
+    cv = db.scalar(select(Cv).order_by(Cv.id.desc()))
+    if cv:
+        cv.level = req.level  # boşdursa, növbəti /process-new CV-dən yenidən tapır
     db.commit()
     return req
 
@@ -727,6 +739,13 @@ def score_new(db: Session, errors: list[str]) -> int:
     cv = db.scalar(select(Cv).order_by(Cv.id.desc()))
     if not cv:
         return 0
+    if cv.level is None:
+        try:
+            cv.level = get_level_chain().invoke({"cv_text": cv.text[:6000]}).level
+            db.commit()
+        except Exception as e:  # səviyyə məcburi deyil: ballar onsuz da hesablanır
+            db.rollback()
+            errors.append(f"Səviyyə tapılmadı: {str(e)[:200]}")
     scored = 0
     unscored = select(Vacancy).where(Vacancy.id.not_in(select(Match.vacancy_id)))
     for vacancy in db.scalars(unscored).all():

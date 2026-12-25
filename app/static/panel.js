@@ -123,7 +123,7 @@ function resetFilters() {
   $("scope").value = "all";
   $("fit").value = "0"; // yeni əlavə olunan vakansiya balı az olsa da görünsün
   $("level").value = "";
-  $("age-ok").checked = false;
+  $("age-ok").checked = $("level-ok").checked = false;
 }
 
 async function showVacancy(id) {
@@ -196,14 +196,18 @@ function suspicionNote(vacancy) {
 
 function renderList() {
   const levels = $("level").value;
-  $("age-filter").hidden = !state.vacancies.some((v) => v.age_warning);
-  if ($("age-filter").hidden) $("age-ok").checked = false;
+  for (const kind of ["age", "level"]) {
+    const none = !state.vacancies.some((v) => v[`${kind}_warning`]);
+    $(`${kind}-filter`).hidden = none;
+    if (none) $(`${kind}-ok`).checked = false;
+  }
   const online = state.found && $("scope").value === "found" ? new Set(state.found.ids) : null;
   const pool = online ? state.vacancies.filter((v) => online.has(v.id)) : state.vacancies;
   const visible = pool.filter(
     (v) =>
       (v.match?.score ?? 100) >= Number($("fit").value) && // balı hələ yoxdursa, gizlətmirik
       (!$("age-ok").checked || !v.age_warning) &&
+      (!$("level-ok").checked || !v.level_warning) &&
       (!levels || levels.split(" ").includes(v.seniority)),
   );
   if (!visible.some((v) => v.id === state.selected)) state.selected = visible[0]?.id ?? null;
@@ -222,7 +226,7 @@ function renderList() {
           el("div", { className: "small muted", textContent: [v.company || "Şirkət yazılmayıb", LEVELS[v.seniority]].filter(Boolean).join(" · ") }),
           requirementLine(v),
           v.application ? el("div", { className: "small", textContent: `Müraciət: ${v.application.status}` }) : null,
-          v.age_warning ? el("div", { className: "small warn", textContent: `⚠ ${v.age_warning}` }) : null,
+          ...[v.level_warning, v.age_warning].filter(Boolean).map((text) => el("div", { className: "small warn", textContent: `⚠ ${text}` })),
           suspicionNote(v),
         ),
       );
@@ -288,6 +292,17 @@ function renderDetail() {
       ].map(([name, value]) => el("div", {}, el("dt", { textContent: name }), el("dd", { textContent: value ?? "yazılmayıb" }))),
     ),
   );
+
+  if (v.level_warning) {
+    parts.push(
+      el(
+        "div",
+        { className: "notice" },
+        el("p", { className: "title", textContent: v.level_warning }),
+        el("p", { textContent: "Bal yalnız bacarıqları ölçür, səviyyəni nəzərə almır. Səviyyən səhvdirsə, “Əlavə et” bölməsində dəyiş." }),
+      ),
+    );
+  }
 
   if (v.age_warning) {
     parts.push(
@@ -1020,7 +1035,9 @@ $("chat-examples").onclick = (event) => {
 // ---------- Əlavə et ----------
 
 async function loadCv() {
-  $("birth-year").value = (await api("/profile")).birth_year ?? "";
+  const profile = await api("/profile");
+  $("birth-year").value = profile.birth_year ?? "";
+  $("my-level").value = profile.level ?? "";
   const { learned } = await api("/learned-skills");
   $("cv-learned").replaceChildren(...(learned.length ? [el("p", { className: "title", textContent: "Plandan əlavə olunanlar" })] : []), ...learned.map(learnedRow));
   try {
@@ -1139,8 +1156,12 @@ $("cv-form").onsubmit = (event) => {
 $("profile-form").onsubmit = (event) => {
   event.preventDefault();
   busy(event.submitter, "Saxlanır…", async () => {
-    await api("/profile", sendJson("PUT", { birth_year: Number($("birth-year").value) || null }));
-    toast("Saxlandı. Yaş xəbərdarlıqları “Vakansiyalar” bölməsindədir.");
+    await api("/profile", sendJson("PUT", { birth_year: Number($("birth-year").value) || null, level: $("my-level").value || null }));
+    // Səviyyə boş saxlanıbsa, /process-new onu CV-dən tapır.
+    const hasCv = await api("/cv").then(() => true, () => false);
+    const { errors } = hasCv && !$("my-level").value ? await api("/process-new", { method: "POST" }) : { errors: [] };
+    await loadCv();
+    toast(errors[0] || "Saxlandı. Xəbərdarlıqlar “Vakansiyalar” bölməsindədir.");
   });
 };
 
@@ -1163,7 +1184,7 @@ async function openTab(name) {
 document.querySelector("nav").onclick = (event) => {
   if (event.target.dataset.tab) openTab(event.target.dataset.tab);
 };
-$("scope").onchange = $("fit").onchange = $("age-ok").onchange = $("level").onchange = () => {
+$("scope").onchange = $("fit").onchange = $("level-ok").onchange = $("age-ok").onchange = $("level").onchange = () => {
   renderList();
   renderDetail();
 };

@@ -82,6 +82,7 @@ class Cv(Owned, Base):
     filename: Mapped[str] = mapped_column(String(255))
     text: Mapped[str] = mapped_column(Text)
     skills: Mapped[list[str] | None] = mapped_column(ARRAY(String))  # ilk balda çıxarılır
+    level: Mapped[str | None] = mapped_column(String(20))  # intern, junior, middle, senior (level.py)
     roles: Mapped[list | None] = mapped_column(JSONB)  # axtarılan vəzifələr (roles.py), ilk axtarışda tapılır
     found: Mapped[dict | None] = mapped_column(JSONB)  # son internet axtarışı: vaxtı və vakansiya nömrələri
     created_at: Mapped[datetime] = mapped_column(

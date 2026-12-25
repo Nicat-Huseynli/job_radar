@@ -18,7 +18,7 @@ LTC Lab AI Engineer kursunun 2-ci ay layihəsi. Problemin necə seçildiyi və p
 - **Vakansiya əlavəsi:** link və ya mətn verirsən, Gemini şirkəti, bacarıqları və maaşı ayırır. Eyni elan ikinci dəfə yazılmır.
 - **CV-yə görə internetdə axtarış:** CV-dəki bacarıqlardan sənə uyğun vəzifələri tapır (məsələn, Python Developer, Data Analyst) və jobsearch.az, edumap.az, smartjob.az saytlarında onların elanlarını axtarır. Siyahıda hazırda saytda olan uyğun elanlar görünür. Oxunan elan bazada saxlanır ki, ikinci dəfə Gemini-yə göndərilməsin. İstəmədiyin vəzifəni siyahıdan çıxara bilərsən. İşə salmaq: "İnternetdə axtar" düyməsi ilə və ya n8n ilə gündə 2 dəfə.
 - **Uyğunluq balı:** CV ilə müqayisə, bildiyin və çatmayan bacarıqlar.
-- **Səviyyə, təcrübə, yaş:** elan intern, junior, middle və ya senior kimi ayrılır, paneldə süzülür. Tələb olunan il və yaş da göstərilir. Doğum ilini yazsan, yaş tələbi uyğun gəlməyəndə xəbərdarlıq çıxır, bal dəyişmir. Senior elanı Telegram-a göndərilmir, amma bacarıqları öyrənmə planında sayılır.
+- **Səviyyə, təcrübə, yaş:** elan intern, junior, middle və ya senior kimi ayrılır, paneldə süzülür. Tələb olunan il və yaş da göstərilir. CV-dən sənin səviyyən tapılır (əllə dəyişmək olur), elanınkı fərqlidirsə, xəbərdarlıq çıxır. Doğum ilini yazsan, yaş tələbi uyğun gəlməyəndə xəbərdarlıq çıxır, bal dəyişmir. Səviyyən senior deyilsə, senior elanı Telegram-a göndərilmir, amma bacarıqları öyrənmə planında sayılır.
 - **Hazırlıq:** müsahibə sualları (bal 70 və yuxarı olanda), vakansiyanın dilində CV və motivasiya məktubu.
 - **Sual-cavab:** statistika sualları SQL-ə, məzmun sualları RAG-a gedir. Təkrar sual Redis-dən cavablanır.
 - **Şübhəli vakansiya işarəsi:** əlamətlər elandan sitatla göstərilir.
@@ -52,7 +52,7 @@ flowchart LR
 | Dublikat filtri, embedding | `app/dedupe.py`, `app/embeddings.py` |
 | CV və RAG | `app/cv.py`, `app/rag.py` |
 | Bal, bacarıq adları | `app/matcher.py`, `app/skills.py` |
-| Yaş xəbərdarlığı | `app/age.py` |
+| Səviyyə və yaş xəbərdarlığı | `app/level.py`, `app/age.py` |
 | Router, yalnız oxuyan SQL, cache | `app/router.py`, `app/db_readonly.py`, `app/cache.py` |
 | Müsahibə, CV və məktub | `app/interview.py`, `app/documents.py` |
 | Şübhə yoxlaması, müraciətlər, xəbərdarlıq | `app/suspicion.py`, `app/applications.py`, `app/alerts.py` |
