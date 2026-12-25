@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 
 from fastapi import Depends, FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -17,6 +18,7 @@ from app.applications import REMINDER_DAYS, due_reminders, list_applications, no
 from app import coach, learned
 from app.dedupe import find_duplicate
 from app.cache import bump_version, cache_get, cache_set
+from app.collector import collect
 from app.cv import pdf_to_text, split_text
 from app.embeddings import embed, embed_many, embed_question, vacancy_text
 from app.rag import build_answer_chain, format_context, retrieve
@@ -39,7 +41,7 @@ from app.router import (
 )
 from app.skills import normalize_skills
 from app.suspicion import build_suspicion_chain, check_text
-from app.schemas import CoachIn, CoachOut, CvLineOut, LearnedChange, LearnedIn, LearnedList, WeekRef, LessonIn, ProfileIn, PlanIn, PlanOut, TaskPatchIn, TaskRef, AlertOut, ProcessNewOut, ApplicationIn, ApplicationOut, ApplicationStatus, CheckTextRequest, SuspicionOut, VacancySuspicionOut, DocumentOut, InterviewOut, ChatRequest, ChatResponse, MatchOut, MissingSkill, AskRequest, AskResponse, AskSource, CvOut, ExtractRequest, ExtractResult, VacancyCreate, VacancyOut
+from app.schemas import CoachIn, CoachOut, CollectOut, CvLineOut, LearnedChange, LearnedIn, LearnedList, WeekRef, LessonIn, ProfileIn, PlanIn, PlanOut, TaskPatchIn, TaskRef, AlertOut, ProcessNewOut, ApplicationIn, ApplicationOut, ApplicationStatus, CheckTextRequest, SuspicionOut, VacancySuspicionOut, DocumentOut, InterviewOut, ChatRequest, ChatResponse, MatchOut, MissingSkill, AskRequest, AskResponse, AskSource, CvOut, ExtractRequest, ExtractResult, VacancyCreate, VacancyOut
 
 
 @asynccontextmanager
@@ -206,7 +208,11 @@ def extract_vacancy(req: ExtractRequest, db: Session = Depends(get_db)):
             raw_text = fetch_vacancy_text(req.source_url)
         except PageError as e:
             raise HTTPException(status_code=422, detail=str(e))
+    return save_vacancy(db, raw_text, req.source_url)
 
+
+def save_vacancy(db: Session, raw_text: str, source_url: str | None) -> ExtractResult:
+    """Mətni Gemini ilə oxuyur, dublikat deyilsə bazaya yazır."""
     try:
         extracted = get_chain().invoke({"text": raw_text})
         extracted.skills = normalize_skills(extracted.skills)
@@ -217,12 +223,12 @@ def extract_vacancy(req: ExtractRequest, db: Session = Depends(get_db)):
         # Gemini cavab verməsə, 500 əvəzinə aydın 502 xətası qaytarırıq.
         raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
 
-    existing = find_duplicate(db, req.source_url, embedding)
+    existing = find_duplicate(db, source_url, embedding)
     if existing:
         return ExtractResult(duplicate=True, vacancy=existing)
 
     vacancy = Vacancy(
-        **extracted.model_dump(), raw_text=raw_text, source_url=req.source_url, embedding=embedding
+        **extracted.model_dump(), raw_text=raw_text, source_url=source_url, embedding=embedding
     )
     db.add(vacancy)
     db.commit()
@@ -691,6 +697,25 @@ def process_new(db: Session = Depends(get_db)):
             db.rollback()
             errors.append(str(e.detail))
     return ProcessNewOut(scored=scored, checked=checked, detailed=detailed, errors=errors)
+
+
+collect_lock = Lock()
+
+
+@app.post("/collect", response_model=CollectOut)
+def collect_vacancies(db: Session = Depends(get_db)):
+    """jobsearch.az-dan yeni elanları gətirir. Balı sonra /process-new hesablayır."""
+    if not collect_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Yığım artıq gedir, bir az gözlə.")
+
+    def save(raw_text: str, url: str) -> tuple[str, bool]:
+        result = save_vacancy(db, raw_text, url)
+        return result.vacancy.title, result.duplicate
+
+    try:
+        return collect(db, save)
+    finally:
+        collect_lock.release()
 
 
 @app.get("/alerts", response_model=list[AlertOut])

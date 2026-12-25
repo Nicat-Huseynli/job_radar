@@ -1036,6 +1036,22 @@ $("vacancy-form").onsubmit = (event) => {
   });
 };
 
+$("collect-form").onsubmit = (event) => {
+  event.preventDefault();
+  busy(event.submitter, "Elanlar oxunur…", async () => {
+    $("collect-result").replaceChildren();
+    const found = await api("/collect", { method: "POST" });
+    const { errors } = found.added.length ? await api("/process-new", { method: "POST" }) : { errors: [] };
+    const problems = [...found.errors, ...errors];
+    $("collect-result").replaceChildren(
+      el("p", { className: "title", textContent: found.added.length ? `${found.added.length} yeni vakansiya əlavə olundu` : "Yeni vakansiya əlavə olunmadı" }),
+      ...(found.added.length ? [el("ul", {}, ...found.added.map((title) => el("li", { textContent: title })))] : []),
+      el("p", { className: "small", textContent: `Vaxtı keçib: ${found.expired}. Bazada var: ${found.duplicates}. Növbəti dəfəyə qalıb: ${found.waiting}.` }),
+      ...(problems.length ? [el("p", { className: "bad", textContent: problems[0] })] : []),
+    );
+  });
+};
+
 function learnedRow(item) {
   const remove = el("button", { type: "button", className: "link", textContent: "Sil", ariaLabel: `Sil: ${item.skill}` });
   remove.onclick = () => {

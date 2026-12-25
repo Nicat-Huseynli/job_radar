@@ -338,3 +338,11 @@ class LearnedChange(BaseModel):
     skill: str
     line: str
     rescored: list[RescoredVacancy]  # balı yenidən hesablanmalı vakansiyalar
+
+
+class CollectOut(BaseModel):
+    added: list[str]  # əlavə olunan vakansiyaların adları
+    duplicates: int
+    expired: int  # son müraciət tarixi keçib
+    waiting: int  # növbəti yığıma qalan uyğun linklər
+    errors: list[str]

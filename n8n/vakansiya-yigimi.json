@@ -1,0 +1,59 @@
+{
+  "name": "İş Radarı: vakansiya yığımı",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "40 8,17 * * *"
+            }
+          ]
+        }
+      },
+      "id": "5b0f6a52-0f0e-4c58-9a53-2f8a6f1c7d01",
+      "name": "Gündə 2 dəfə (08:40, 17:40)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8000/collect",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "id": "5b0f6a52-0f0e-4c58-9a53-2f8a6f1c7d02",
+      "name": "Yeni elanları yığ",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Gündə 2 dəfə (08:40, 17:40)": {
+      "main": [
+        [
+          {
+            "node": "Yeni elanları yığ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Baku"
+  }
+}

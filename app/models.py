@@ -184,3 +184,16 @@ class LearnedSkill(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class SeenLink(Base):
+    """Avtomatik yığımın baxdığı link. İkinci dəfə açılmasın deyə saxlanır."""
+
+    __tablename__ = "seen_links"
+
+    url: Mapped[str] = mapped_column(String(1000), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20))  # əlavə olundu, dublikat, vaxtı keçib, açılmadı
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

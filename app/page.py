@@ -1,7 +1,6 @@
 """Vakansiya linkini açır və səhifədən elanın mətnini çıxarır.
 
-Yalnız istifadəçinin verdiyi bir səhifə oxunur, sayt gəzilmir. Saytın robots.txt faylı
-bu səhifəni qadağan edirsə, oxunmur və istifadəçi mətni əllə yapışdırır.
+Saytın robots.txt faylı səhifəni qadağan edirsə, oxunmur və istifadəçi mətni əllə yapışdırır.
 """
 import ipaddress
 import json
@@ -61,16 +60,33 @@ def download(client: httpx.Client, url: str) -> tuple[httpx.Response, bytes]:
     raise PageError("Link çox yönləndirilir.")
 
 
-def robots_allow(client: httpx.Client, url: str) -> bool:
-    """Saytın robots.txt faylı bu səhifəni oxumağa icazə verirmi?"""
+def open_client() -> httpx.Client:
+    return httpx.Client(timeout=15, headers={"User-Agent": USER_AGENT})
+
+
+def robots_rules(client: httpx.Client, url: str) -> RobotFileParser:
+    """Saytın robots.txt qaydaları. can_fetch ilə səhifəyə icazə yoxlanır."""
     response, body = download(client, urljoin(url, "/robots.txt"))
-    if response.status_code >= 500:
-        return False  # qaydanı oxuya bilmədiksə, risk etmirik
-    if response.status_code >= 400:
-        return True  # fayl yoxdur, qadağa da yoxdur
     rules = RobotFileParser()
-    rules.parse(body.decode("utf-8", "replace").splitlines())
-    return rules.can_fetch(USER_AGENT, url)
+    if response.status_code >= 500:
+        rules.disallow_all = True  # qaydanı oxuya bilmədiksə, risk etmirik
+    elif response.status_code >= 400:
+        rules.allow_all = True  # fayl yoxdur, qadağa da yoxdur
+    else:
+        rules.parse(body.decode("utf-8", "replace").splitlines())
+    return rules
+
+
+def get_html(client: httpx.Client, url: str, rules: RobotFileParser, kind: str = "html") -> bytes:
+    """Qaydalar icazə verirsə, səhifəni gətirir."""
+    if not rules.can_fetch(USER_AGENT, url):
+        raise PageError("Sayt bu səhifəni proqramla oxumağa icazə vermir. Mətni kopyalayıb yapışdır.")
+    response, body = download(client, url)
+    if response.status_code >= 400:
+        raise PageError(f"Sayt səhifəni vermədi ({response.status_code}). Mətni kopyalayıb yapışdır.")
+    if kind not in response.headers.get("content-type", ""):
+        raise PageError("Link veb səhifə deyil. Mətni kopyalayıb yapışdır.")
+    return body
 
 
 def job_posting(soup: BeautifulSoup) -> dict | None:
@@ -125,14 +141,7 @@ def html_to_text(html: bytes | str) -> str:
 def fetch_vacancy_text(url: str) -> str:
     """Linkdən vakansiya mətnini gətirir və ya aydın səbəblə PageError verir."""
     try:
-        with httpx.Client(timeout=15, headers={"User-Agent": USER_AGENT}) as client:
-            if not robots_allow(client, url):
-                raise PageError("Sayt bu səhifəni proqramla oxumağa icazə vermir. Mətni kopyalayıb yapışdır.")
-            response, body = download(client, url)
+        with open_client() as client:
+            return html_to_text(get_html(client, url, robots_rules(client, url)))
     except (httpx.HTTPError, httpx.InvalidURL):
         raise PageError("Sayt cavab vermədi. Bir az sonra yoxla və ya mətni yapışdır.")
-    if response.status_code >= 400:
-        raise PageError(f"Sayt səhifəni vermədi ({response.status_code}). Mətni kopyalayıb yapışdır.")
-    if "html" not in response.headers.get("content-type", ""):
-        raise PageError("Link veb səhifə deyil. Mətni kopyalayıb yapışdır.")
-    return html_to_text(body)

@@ -15,6 +15,7 @@ LTC Lab AI Engineer kursunun 2-ci ay layihəsi. Problemin necə seçildiyi və p
 ## Nə edir
 
 - **Vakansiya əlavəsi:** link və ya mətn verirsən, Gemini şirkəti, bacarıqları və maaşı ayırır. Eyni elan ikinci dəfə yazılmır.
+- **Avtomatik yığım:** jobsearch.az-da yeni proqramlaşdırma, data və AI elanlarını özü tapır (paneldən düymə ilə və ya n8n ilə gündə 2 dəfə).
 - **Uyğunluq balı:** CV ilə müqayisə, bildiyin və çatmayan bacarıqlar.
 - **Səviyyə, təcrübə, yaş:** elan intern, junior, middle və ya senior kimi ayrılır, paneldə süzülür. Tələb olunan il və yaş da göstərilir. Doğum ilini yazsan, yaş tələbi uyğun gəlməyəndə xəbərdarlıq çıxır, bal dəyişmir. Senior elanı Telegram-a göndərilmir, amma bacarıqları öyrənmə planında sayılır.
 - **Hazırlıq:** müsahibə sualları (bal 70 və yuxarı olanda), vakansiyanın dilində CV və motivasiya məktubu.
@@ -44,6 +45,7 @@ flowchart LR
 | Endpoint-lər | `app/main.py` |
 | Cədvəllər və API formaları | `app/models.py`, `app/schemas.py` |
 | Linki oxumaq, mətndən məlumat ayırmaq | `app/page.py`, `app/extractor.py` |
+| Avtomatik yığım | `app/collector.py` |
 | Dublikat filtri, embedding | `app/dedupe.py`, `app/embeddings.py` |
 | CV və RAG | `app/cv.py`, `app/rag.py` |
 | Bal, bacarıq adları | `app/matcher.py`, `app/skills.py` |
@@ -67,11 +69,13 @@ Lazımdır: Docker Desktop və [Gemini API açarı](https://aistudio.google.com/
 
 **Telegram (istəyə bağlı):** n8n-də `n8n/telegram-xeberdarliq.json` faylını import et, Telegram node-unda bot tokenini credential kimi əlavə et və `CHAT_ID_BURA` yerinə öz chat ID-ni yaz. Bunu yalnız n8n-in içində et, fayla yazma. n8n Docker-də deyilsə, `host.docker.internal` yerinə `localhost` yaz.
 
+**Avtomatik yığım (istəyə bağlı):** `n8n/vakansiya-yigimi.json` faylını import edib aktivləşdir. Hansı elanların seçildiyi `app/collector.py`-dəki `KEYWORDS` siyahısındadır.
+
 ## Təhlükəsizlik
 
 - Açar və parollar yalnız `.env`-dədir, GitHub-a düşmür.
 - Gemini-nin yazdığı SQL əvvəl yoxlanır, sonra yalnız oxuya bilən `radar_ro` istifadəçisi ilə işləyir.
-- Link oxunanda daxili ünvanlar bağlanır, saytın `robots.txt` faylına əməl olunur. Sayt avtomatik gəzilmir.
+- Link oxunanda daxili ünvanlar bağlanır, saytın `robots.txt` faylına əməl olunur. Avtomatik yığım yalnız jobsearch.az-ın sitemap faylından istifadə edir, səhifələr arasında 3 saniyə gözləyir.
 - Yaradılan CV-də çatmayan bacarıq adı görünsə, CV verilmir.
 
 ## Məhdudiyyətlər
@@ -84,4 +88,5 @@ Lazımdır: Docker Desktop və [Gemini API açarı](https://aistudio.google.com/
 - Köməkçinin suallara verdiyi qiymət də Gemini-nindir, son nəticəni kod hesablayır.
 - Öyrənilən bacarıq radarın CV-sinə yazılır, yüklədiyin PDF fayl dəyişmir.
 - Dərsləri Gemini yazır, səhv ola bilər. Sənəd linklərinin açıldığını kod yoxlayır, YouTube üçün isə konkret video yox, axtarış linki verilir.
+- Avtomatik yığım bir saytla işləyir. BirJob, work.az, hellojob.az və busy.az qaydalarında botla məlumat toplamağı qadağan edir, ona görə qoşulmayıb. Elanın uyğunluğu əvvəl linkdəki sözlərə görə seçilir, adı fərqli yazılan elan qaça bilər.
 - Bəzi saytlar linklə oxunmur, onda mətn əllə yapışdırılır.
