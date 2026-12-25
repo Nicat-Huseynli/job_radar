@@ -1,0 +1,87 @@
+# İş Radarı
+
+Vakansiyanı oxuyan, sənə nə qədər uyğun olduğunu 0-100 balla göstərən, çatmayan bacarıqları tapan və müsahibəyə hazırlayan AI köməkçisi.
+
+LTC Lab AI Engineer kursunun 2-ci ay layihəsi. Problemin necə seçildiyi və pilotun ölçüləri: [FDE proses xəritəsi](docs/proses-xeritesi.md).
+
+![Veb panel, uydurma sınaq məlumatı ilə](docs/panel.png)
+
+## Üç suala cavab verir
+
+1. Bu gün mənə ən uyğun 5 vakansiya hansıdır?
+2. Bu vakansiyanın tələblərindən hansını bilirəm, hansını bilmirəm?
+3. Ən çox istənilən, amma məndə olmayan bacarıq hansıdır?
+
+## Nə edir
+
+- **Vakansiya əlavəsi:** link və ya mətn verirsən, Gemini şirkəti, bacarıqları və maaşı ayırır. Eyni elan ikinci dəfə yazılmır.
+- **Uyğunluq balı:** CV ilə müqayisə, bildiyin və çatmayan bacarıqlar.
+- **Səviyyə, təcrübə, yaş:** elan intern, junior, middle və ya senior kimi ayrılır, paneldə süzülür. Tələb olunan il və yaş da göstərilir. Doğum ilini yazsan, yaş tələbi uyğun gəlməyəndə xəbərdarlıq çıxır, bal dəyişmir. Senior elanı Telegram-a göndərilmir, amma bacarıqları öyrənmə planında sayılır.
+- **Hazırlıq:** müsahibə sualları (bal 70 və yuxarı olanda), vakansiyanın dilində CV və motivasiya məktubu.
+- **Sual-cavab:** statistika sualları SQL-ə, məzmun sualları RAG-a gedir. Təkrar sual Redis-dən cavablanır.
+- **Şübhəli vakansiya işarəsi:** əlamətlər elandan sitatla göstərilir.
+- **Telegram:** yüksək ballı yeni vakansiya və 7 gün cavabsız qalan müraciət barədə xəbər (n8n).
+- **Öyrənmə planı:** çatmayan bacarıqlar üçün həftəlik tapşırıqlar. Hər tapşırığın altında öyrənmə linkləri və qeyd yeri var, üstünə basanda Gemini-nin yazdığı dərs açılır.
+- **Planın köməkçisi:** tapşırıq üzrə 3 sualla səni yoxlayır, vaxtına görə nədən başlamağı deyir, öyrəndiyin bacarığı müsahibədə necə danışacağını yazır.
+- **Öyrəndiyini CV-yə əlavə etmək:** həftə bitəndə CV üçün cümlə təklif olunur. Sən təsdiqləyəndən sonra əlavə olunur, uyğun vakansiyaların balı yenilənir.
+
+## Quruluş
+
+```mermaid
+flowchart LR
+    U[Veb panel] --> API[FastAPI]
+    N[n8n] --> API
+    N --> T[Telegram]
+    API --> G[Gemini]
+    API --> P[(PostgreSQL + pgvector)]
+    API --> R[(Redis)]
+```
+
+**Balın düsturu** (`app/matcher.py`): `70 × bacarıq əhatəsi + 30 × mənaca yaxınlıq`. Bacarıqları Gemini tutuşdurur, nəticəni kod yoxlayır və balı kod hesablayır.
+
+| Hissə | Fayl |
+|---|---|
+| Endpoint-lər | `app/main.py` |
+| Cədvəllər və API formaları | `app/models.py`, `app/schemas.py` |
+| Linki oxumaq, mətndən məlumat ayırmaq | `app/page.py`, `app/extractor.py` |
+| Dublikat filtri, embedding | `app/dedupe.py`, `app/embeddings.py` |
+| CV və RAG | `app/cv.py`, `app/rag.py` |
+| Bal, bacarıq adları | `app/matcher.py`, `app/skills.py` |
+| Yaş xəbərdarlığı | `app/age.py` |
+| Router, yalnız oxuyan SQL, cache | `app/router.py`, `app/db_readonly.py`, `app/cache.py` |
+| Müsahibə, CV və məktub | `app/interview.py`, `app/documents.py` |
+| Şübhə yoxlaması, müraciətlər, xəbərdarlıq | `app/suspicion.py`, `app/applications.py`, `app/alerts.py` |
+| Öyrənmə planı, dərs, linklər | `app/learning.py`, `app/lesson.py`, `app/links.py` |
+| Planın köməkçisi | `app/coach.py` |
+| Öyrənilən bacarıqlar | `app/learned.py` |
+| Veb panel | `app/static/` |
+
+## İşə salmaq
+
+Lazımdır: Docker Desktop və [Gemini API açarı](https://aistudio.google.com/apikey).
+
+1. `.env.example` faylının surətini `.env` adı ilə saxla, parolları və `GOOGLE_API_KEY`-i yaz.
+2. `docker compose up -d --build`
+3. Paneli aç: http://localhost:8000 (API sənədi: http://localhost:8000/docs)
+4. "Əlavə et" bölməsində CV-ni (PDF) yüklə, sonra vakansiya əlavə et.
+
+**Telegram (istəyə bağlı):** n8n-də `n8n/telegram-xeberdarliq.json` faylını import et, Telegram node-unda bot tokenini credential kimi əlavə et və `CHAT_ID_BURA` yerinə öz chat ID-ni yaz. Bunu yalnız n8n-in içində et, fayla yazma. n8n Docker-də deyilsə, `host.docker.internal` yerinə `localhost` yaz.
+
+## Təhlükəsizlik
+
+- Açar və parollar yalnız `.env`-dədir, GitHub-a düşmür.
+- Gemini-nin yazdığı SQL əvvəl yoxlanır, sonra yalnız oxuya bilən `radar_ro` istifadəçisi ilə işləyir.
+- Link oxunanda daxili ünvanlar bağlanır, saytın `robots.txt` faylına əməl olunur. Sayt avtomatik gəzilmir.
+- Yaradılan CV-də çatmayan bacarıq adı görünsə, CV verilmir.
+
+## Məhdudiyyətlər
+
+- Bir istifadəçi üçündür və girişi (login) yoxdur. Olduğu kimi internetə çıxarmaq olmaz.
+- CV və vakansiya mətni emal üçün Gemini API-yə göndərilir.
+- Yaradılan CV-də illəri, rəqəmləri və layihələri kod yoxlamır. Göndərməzdən əvvəl oxumaq lazımdır.
+- `normal` nəticəsi vakansiyanın etibarlı olduğuna zəmanət vermir.
+- Səviyyəni Gemini elandakı sözə və ya təcrübə ilinə görə seçir, səhv edə bilər. Elanda heç biri yazılmayıbsa, səviyyə boş qalır.
+- Köməkçinin suallara verdiyi qiymət də Gemini-nindir, son nəticəni kod hesablayır.
+- Öyrənilən bacarıq radarın CV-sinə yazılır, yüklədiyin PDF fayl dəyişmir.
+- Dərsləri Gemini yazır, səhv ola bilər. Sənəd linklərinin açıldığını kod yoxlayır, YouTube üçün isə konkret video yox, axtarış linki verilir.
+- Bəzi saytlar linklə oxunmur, onda mətn əllə yapışdırılır.

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 
 
+EXTRACT_VERSION = 2  # extractor.py yeni sahə oxuyanda bunu 1 artır
 EMBED_DIM = 768  # embedding vektorunun uzunluğu (rəqəm sayı)
 
 
@@ -26,6 +27,13 @@ class Vacancy(Base):
     currency: Mapped[str | None] = mapped_column(String(10))
     is_remote: Mapped[bool | None] = mapped_column(Boolean)
     location: Mapped[str | None] = mapped_column(String(255))
+    seniority: Mapped[str | None] = mapped_column(String(20))  # intern, junior, middle, senior, unknown
+    experience_min: Mapped[int | None] = mapped_column(Integer)  # il
+    experience_max: Mapped[int | None] = mapped_column(Integer)
+    age_min: Mapped[int | None] = mapped_column(Integer)
+    age_max: Mapped[int | None] = mapped_column(Integer)
+    # Elan hansı versiya ilə oxunub. Köhnədirsə, /process-new yeni sahələri doldurur.
+    extract_version: Mapped[int] = mapped_column(Integer, default=EXTRACT_VERSION, server_default="0")
     source_url: Mapped[str | None] = mapped_column(String(1000))
     raw_text: Mapped[str] = mapped_column(Text)
     embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBED_DIM))
@@ -91,6 +99,7 @@ class InterviewPrep(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     vacancy_id: Mapped[int] = mapped_column(ForeignKey("vacancies.id", ondelete="CASCADE"), unique=True)
     questions: Mapped[list] = mapped_column(JSONB)
+    asked: Mapped[list | None] = mapped_column(JSONB)  # əvvəl verilmiş sualların mətni, təkrar olmasın deyə
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -124,3 +133,54 @@ class Application(Base):
     applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     status_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # xatırlatma göndərilibsə
+
+
+class LearningPlan(Base):
+    """Həftəlik öyrənmə planı. Bir plan olur, yenisi köhnəsini əvəz edir."""
+
+    __tablename__ = "learning_plans"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    hours_per_week: Mapped[int] = mapped_column(Integer)
+    weeks: Mapped[list] = mapped_column(JSONB)  # bacarıq, məqsəd, tapşırıqlar və "etdim" qeydləri
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Profile(Base):
+    """İstifadəçinin CV-də olmayan məlumatı. Bir sətir olur (id=1), CV dəyişəndə silinmir."""
+
+    __tablename__ = "profile"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    birth_year: Mapped[int | None] = mapped_column(Integer)
+
+
+class CoachChat(Base):
+    """Öyrənmə planındakı köməkçi ilə söhbət. Hər tapşırığın yoxlaması ayrıca söhbətdir."""
+
+    __tablename__ = "coach_chats"
+    __table_args__ = (UniqueConstraint("plan_id", "mode", "week", "task"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("learning_plans.id", ondelete="CASCADE"))
+    mode: Mapped[str] = mapped_column(String(20))  # quiz, planner, interview
+    week: Mapped[int] = mapped_column(Integer)  # aid deyilsə, -1
+    task: Mapped[int] = mapped_column(Integer)
+    messages: Mapped[list] = mapped_column(JSONB, default=list)
+    quiz: Mapped[dict | None] = mapped_column(JSONB)  # suallar, gözlənilən cavablar, nəticələr
+
+
+class LearnedSkill(Base):
+    """Plandan öyrənilib CV-yə əlavə olunan bacarıq. Yeni PDF yükləyəndə silinmir."""
+
+    __tablename__ = "learned_skills"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    skill: Mapped[str] = mapped_column(String(255), unique=True)
+    line: Mapped[str] = mapped_column(Text)  # CV-yə yazılan, istifadəçinin təsdiqlədiyi cümlə
+    embedding: Mapped[list[float]] = mapped_column(Vector(EMBED_DIM))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

@@ -1,7 +1,11 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+# "unknown": elanda nə səviyyə, nə də təcrübə ili yazılıb.
+Seniority = Literal["intern", "junior", "middle", "senior", "unknown"]
 
 
 class VacancyData(BaseModel):
@@ -15,6 +19,11 @@ class VacancyData(BaseModel):
     currency: str | None = Field(None, description="Valyuta, məsələn AZN, USD")
     is_remote: bool | None = Field(None, description="Uzaqdan iş mümkündürsə True")
     location: str | None = Field(None, description="Şəhər və ya ölkə")
+    seniority: Seniority = Field("unknown", description="Elanın səviyyəsi")
+    experience_min: int | None = Field(None, description="Tələb olunan təcrübə, ən azı neçə il")
+    experience_max: int | None = Field(None, description="Tələb olunan təcrübə, ən çoxu neçə il")
+    age_min: int | None = Field(None, description="Namizədin ən az yaşı")
+    age_max: int | None = Field(None, description="Namizədin ən çox yaşı")
 
 
 class VacancyCreate(VacancyData):
@@ -25,10 +34,16 @@ class VacancyCreate(VacancyData):
 
 
 class ExtractRequest(BaseModel):
-    """Yapışdırılmış vakansiya mətni (və varsa linki)."""
+    """Vakansiyanın mətni və ya linki. Yalnız link verilsə, mətn səhifədən oxunur."""
 
-    text: str = Field(min_length=30)
-    source_url: str | None = None
+    text: str | None = Field(None, min_length=30)
+    source_url: str | None = Field(None, max_length=1000)
+
+    @model_validator(mode="after")
+    def text_or_link(self):
+        if not self.text and not self.source_url:
+            raise ValueError("Vakansiyanın mətnini və ya linkini yaz.")
+        return self
 
 
 class VacancyOut(VacancyCreate):
@@ -38,8 +53,10 @@ class VacancyOut(VacancyCreate):
 
     id: int
     created_at: datetime
+    seniority: Seniority | None = None  # None: köhnə vakansiyadır, səviyyəsi hələ təyin olunmayıb
     suspicion_level: str | None = None  # "normal", "diqqət", "şübhəli"; None: yoxlanmayıb
     suspicion_signals: list["SuspicionSignal"] | None = None
+    age_warning: str | None = None  # yaş tələbi sənə uyğun deyilsə, səbəbi
 
 
 class ExtractResult(BaseModel):
@@ -81,6 +98,7 @@ class MatchOut(BaseModel):
     similarity: float
     matched: list[str]
     missing: list[str]
+    seniority: Seniority | None = None
     suspicion_level: str | None = None
 
 
@@ -174,4 +192,149 @@ class AlertOut(BaseModel):
 class ProcessNewOut(BaseModel):
     scored: int
     checked: int
+    detailed: int  # səviyyəsi, təcrübəsi və yaşı oxunan köhnə vakansiyalar
     errors: list[str]
+
+
+class ProfileIn(BaseModel):
+    birth_year: int | None = Field(None, ge=1940, le=2015)  # boş göndərilsə, silinir
+
+
+class PlanIn(BaseModel):
+    weeks: int = Field(4, ge=1, le=8)
+    hours_per_week: int = Field(8, ge=2, le=40)
+
+
+class TaskLink(BaseModel):
+    kind: Literal["doc", "search", "video"]
+    title: str
+    url: str
+
+
+class LessonSectionOut(BaseModel):
+    title: str
+    text: str
+    code: str
+
+
+class LessonOut(BaseModel):
+    summary: str
+    sections: list[LessonSectionOut]
+    mistakes: list[str]
+
+
+class PlanTask(BaseModel):
+    text: str
+    done: bool
+    note: str = ""
+    links: list[TaskLink] = []
+    lesson: LessonOut | None = None  # tapşırığa ilk dəfə basanda yazılır
+
+
+class PlanWeek(BaseModel):
+    skill: str
+    vacancies: int  # bacarığı neçə vakansiya istəyir
+    goal: str
+    tasks: list[PlanTask]
+    check: str
+
+
+class PlanOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    hours_per_week: int
+    weeks: list[PlanWeek]
+    created_at: datetime
+
+
+class TaskRef(BaseModel):
+    plan_id: int
+    week: int = Field(ge=0)  # sıra nömrəsi, 0-dan başlayır
+    task: int = Field(ge=0)
+
+
+class TaskPatchIn(TaskRef):
+    """Yalnız göndərilən sahə dəyişir."""
+
+    done: bool | None = None
+    note: str | None = Field(None, max_length=3000)
+
+
+class LessonIn(TaskRef):
+    refresh: bool = False  # True: saxlanmış dərsi yenidən yaz
+
+
+class CoachIn(BaseModel):
+    plan_id: int
+    mode: Literal["quiz", "planner", "interview"]
+    week: int | None = Field(None, ge=0)  # yoxlama və müsahibə üçün
+    task: int | None = Field(None, ge=0)  # yalnız yoxlama üçün
+    message: str | None = Field(None, min_length=1, max_length=2000)
+    restart: bool = False
+
+    @model_validator(mode="after")
+    def needs_place(self):
+        if self.mode != "planner" and self.week is None:
+            raise ValueError("week yazılmalıdır.")
+        if self.mode == "quiz" and self.task is None:
+            raise ValueError("task yazılmalıdır.")
+        return self
+
+
+class TaskPick(BaseModel):
+    week: int
+    task: int
+
+
+class CoachMessage(BaseModel):
+    role: Literal["user", "bot"]
+    text: str
+    picks: list[TaskPick] = []  # köməkçinin seçdiyi tapşırıqlar
+
+
+class CoachOut(BaseModel):
+    messages: list[CoachMessage]
+    finished: bool = False  # yoxlama bitibmi
+    passed: bool | None = None
+
+
+class WeekRef(BaseModel):
+    plan_id: int
+    week: int = Field(ge=0)
+
+
+class CvLineOut(BaseModel):
+    skill: str
+    line: str
+    tasks: int
+    checked: int  # neçə tapşırıqda köməkçinin yoxlamasından keçilib
+
+
+class LearnedIn(WeekRef):
+    line: str = Field(min_length=5, max_length=500)
+
+
+class LearnedOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    skill: str
+    line: str
+
+
+class LearnedList(BaseModel):
+    learned: list[LearnedOut]
+    known: list[str]  # CV-də olan bütün bacarıqlar
+
+
+class RescoredVacancy(BaseModel):
+    vacancy_id: int
+    title: str
+    old_score: int
+
+
+class LearnedChange(BaseModel):
+    skill: str
+    line: str
+    rescored: list[RescoredVacancy]  # balı yenidən hesablanmalı vakansiyalar

@@ -1,5 +1,6 @@
 import time
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 
@@ -10,18 +11,24 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 from app.database import Base, engine, get_db
+from app.age import age_warning, get_birth_year
 from app.alerts import ALERT_MIN_SCORE, pending_alerts
 from app.applications import REMINDER_DAYS, due_reminders, list_applications, now, set_status
+from app import coach, learned
 from app.dedupe import find_duplicate
 from app.cache import bump_version, cache_get, cache_set
 from app.cv import pdf_to_text, split_text
 from app.embeddings import embed, embed_many, embed_question, vacancy_text
 from app.rag import build_answer_chain, format_context, retrieve
 from app.documents import build_cv_writer, build_letter_writer, find_claimed_missing
-from app.interview import INTERVIEW_MIN_SCORE, build_interview_chain
+from app.interview import ASKED_LIMIT, INTERVIEW_MIN_SCORE, build_interview_chain
 from app.matcher import build_cv_chain, build_match_chain, get_cv_skills, score_vacancy
-from app.models import Application, Cv, CvChunk, Document, InterviewPrep, Match, Vacancy
+from app.learning import build_learning_chain, make_weeks, pick_skills
+from app.lesson import build_lesson_chain, write_lesson
+from app.links import make_links
+from app.models import EXTRACT_VERSION, Application, CoachChat, Cv, CvChunk, Document, InterviewPrep, LearnedSkill, LearningPlan, Match, Profile, Vacancy
 from app.extractor import build_chain
+from app.page import PageError, fetch_vacancy_text
 from app.db_readonly import ensure_readonly_role, readonly_engine
 from app.router import (
     build_router_chain,
@@ -32,7 +39,7 @@ from app.router import (
 )
 from app.skills import normalize_skills
 from app.suspicion import build_suspicion_chain, check_text
-from app.schemas import AlertOut, ProcessNewOut, ApplicationIn, ApplicationOut, ApplicationStatus, CheckTextRequest, SuspicionOut, VacancySuspicionOut, DocumentOut, InterviewOut, ChatRequest, ChatResponse, MatchOut, MissingSkill, AskRequest, AskResponse, AskSource, CvOut, ExtractRequest, ExtractResult, VacancyCreate, VacancyOut
+from app.schemas import CoachIn, CoachOut, CvLineOut, LearnedChange, LearnedIn, LearnedList, WeekRef, LessonIn, ProfileIn, PlanIn, PlanOut, TaskPatchIn, TaskRef, AlertOut, ProcessNewOut, ApplicationIn, ApplicationOut, ApplicationStatus, CheckTextRequest, SuspicionOut, VacancySuspicionOut, DocumentOut, InterviewOut, ChatRequest, ChatResponse, MatchOut, MissingSkill, AskRequest, AskResponse, AskSource, CvOut, ExtractRequest, ExtractResult, VacancyCreate, VacancyOut
 
 
 @asynccontextmanager
@@ -49,6 +56,11 @@ async def lifespan(app: FastAPI):
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS suspicion_score integer"))
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS suspicion_signals jsonb"))
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS notified_at timestamptz"))
+        conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS seniority varchar(20)"))
+        for column in ("experience_min", "experience_max", "age_min", "age_max"):
+            conn.execute(text(f"ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS {column} integer"))
+        conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS extract_version integer NOT NULL DEFAULT 0"))
+        conn.execute(text("ALTER TABLE interview_preps ADD COLUMN IF NOT EXISTS asked jsonb"))
     ensure_readonly_role()  # SQL yolu üçün yalnız oxuya bilən istifadəçi
     yield
 
@@ -63,6 +75,26 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 @app.get("/", include_in_schema=False)
 def panel():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@lru_cache
+def get_learning_chain():
+    return build_learning_chain()
+
+
+@lru_cache
+def get_coach_chains():
+    return coach.build_coach_chains()
+
+
+@lru_cache
+def get_cv_line_chain():
+    return learned.build_cv_line_chain()
+
+
+@lru_cache
+def get_lesson_chain():
+    return build_lesson_chain()
 
 
 @lru_cache
@@ -139,17 +171,47 @@ def create_vacancy(data: VacancyCreate, db: Session = Depends(get_db)):
 
 @app.get("/vacancies", response_model=list[VacancyOut])
 def list_vacancies(db: Session = Depends(get_db)):
-    return db.scalars(select(Vacancy).order_by(Vacancy.created_at.desc())).all()
+    birth_year = get_birth_year(db)
+    vacancies = db.scalars(select(Vacancy).order_by(Vacancy.created_at.desc())).all()
+    return [
+        VacancyOut.model_validate(v).model_copy(update={"age_warning": age_warning(v, birth_year)})
+        for v in vacancies
+    ]
+
+
+@app.get("/profile", response_model=ProfileIn)
+def get_profile(db: Session = Depends(get_db)):
+    return ProfileIn(birth_year=get_birth_year(db))
+
+
+@app.put("/profile", response_model=ProfileIn)
+def save_profile(req: ProfileIn, db: Session = Depends(get_db)):
+    """Doğum ilini saxlayır. Yalnız öz bazanda qalır, Gemini-yə göndərilmir."""
+    db.merge(Profile(id=1, birth_year=req.birth_year))
+    db.commit()
+    return req
 
 
 @app.post("/vacancies/extract", response_model=ExtractResult)
 def extract_vacancy(req: ExtractRequest, db: Session = Depends(get_db)):
-    """Mətni Gemini ilə oxuyur, dublikat deyilsə bazaya yazır."""
+    """Mətni (və ya linkdəki səhifəni) Gemini ilə oxuyur, dublikat deyilsə bazaya yazır."""
+    if req.source_url:  # bu link artıq bazadadırsa, saytı və Gemini-ni çağırmırıq
+        existing = db.scalar(select(Vacancy).where(Vacancy.source_url == req.source_url))
+        if existing:
+            return ExtractResult(duplicate=True, vacancy=existing)
+
+    raw_text = req.text
+    if not raw_text:
+        try:
+            raw_text = fetch_vacancy_text(req.source_url)
+        except PageError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+
     try:
-        extracted = get_chain().invoke({"text": req.text})
+        extracted = get_chain().invoke({"text": raw_text})
         extracted.skills = normalize_skills(extracted.skills)
         embedding = embed(
-            vacancy_text(extracted.title, extracted.company, extracted.skills, req.text)
+            vacancy_text(extracted.title, extracted.company, extracted.skills, raw_text)
         )
     except Exception as e:
         # Gemini cavab verməsə, 500 əvəzinə aydın 502 xətası qaytarırıq.
@@ -160,7 +222,7 @@ def extract_vacancy(req: ExtractRequest, db: Session = Depends(get_db)):
         return ExtractResult(duplicate=True, vacancy=existing)
 
     vacancy = Vacancy(
-        **extracted.model_dump(), raw_text=req.text, source_url=req.source_url, embedding=embedding
+        **extracted.model_dump(), raw_text=raw_text, source_url=req.source_url, embedding=embedding
     )
     db.add(vacancy)
     db.commit()
@@ -214,6 +276,8 @@ def upload_cv(file: UploadFile, db: Session = Depends(get_db)):
     db.flush()  # cv.id almaq üçün
     for i, (content, vector) in enumerate(zip(chunks, vectors)):
         db.add(CvChunk(cv_id=cv.id, position=i, content=content, embedding=vector))
+    for row in learned.learned_rows(db):  # plandan öyrənilənlər yeni CV-də də qalır
+        learned.add_chunk(db, cv, row)
     db.commit()
     bump_version()
     return cv_out(db, cv)
@@ -261,6 +325,7 @@ def match_out(match: Match, vacancy: Vacancy) -> MatchOut:
         similarity=match.similarity,
         matched=match.matched,
         missing=match.missing,
+        seniority=vacancy.seniority,
         suspicion_level=vacancy.suspicion_level,
     )
 
@@ -276,7 +341,7 @@ def score_with_gemini(db: Session, vacancy: Vacancy, cv: Cv) -> MatchOut:
     if vacancy.embedding is None:
         raise HTTPException(status_code=409, detail="Əvvəl POST /vacancies/embed-missing işlət.")
     try:
-        cv_skills = get_cv_skills(db, cv, get_cv_chain())
+        cv_skills = learned.known_skills(db, get_cv_skills(db, cv, get_cv_chain()))
         match = score_vacancy(db, vacancy, cv, cv_skills, get_match_chain())
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
@@ -383,8 +448,8 @@ def run_chat(req: ChatRequest, db: Session) -> ChatResponse:
 
 
 @app.post("/vacancies/{vacancy_id}/interview", response_model=InterviewOut)
-def interview_prep(vacancy_id: int, refresh: bool = False, db: Session = Depends(get_db)):
-    """Bal 70-dən yüksək vakansiya üçün müsahibə sualları və nümunə cavablar hazırlayır."""
+def interview_prep(vacancy_id: int, refresh: bool = True, db: Session = Depends(get_db)):
+    """Bal 70 və yuxarı vakansiya üçün müsahibə sualları hazırlayır, hər dəfə yenilərini (sonuncular üçün refresh=false)."""
     vacancy = db.get(Vacancy, vacancy_id)
     if not vacancy:
         raise HTTPException(status_code=404, detail="Vakansiya tapılmadı.")
@@ -401,6 +466,9 @@ def interview_prep(vacancy_id: int, refresh: bool = False, db: Session = Depends
     if saved and not refresh:
         return InterviewOut(vacancy_id=vacancy_id, title=vacancy.title, score=match.score, questions=saved.questions)
 
+    # Sütun yeni əlavə olunub: köhnə sətirdə asked boşdursa, saxlanmış sualları götürürük.
+    asked = (saved.asked or [q["question"] for q in saved.questions]) if saved else []
+
     cv = latest_cv(db)
     try:
         result = get_interview_chain().invoke(
@@ -411,17 +479,19 @@ def interview_prep(vacancy_id: int, refresh: bool = False, db: Session = Depends
                 "vacancy_text": vacancy.raw_text[:2500],
                 "matched": ", ".join(match.matched) or "yoxdur",
                 "missing": ", ".join(match.missing) or "yoxdur",
-                "cv_text": cv.text[:2500],
+                "cv_text": learned.cv_text_for(db, cv, 2500),
+                "asked": "\n".join(f"- {q}" for q in asked) or "none",
             }
         )
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
 
     questions = [q.model_dump() for q in result.questions]
+    asked = (asked + [q["question"] for q in questions])[-ASKED_LIMIT:]
     if saved:
-        saved.questions = questions
+        saved.questions, saved.asked = questions, asked
     else:
-        db.add(InterviewPrep(vacancy_id=vacancy_id, questions=questions))
+        db.add(InterviewPrep(vacancy_id=vacancy_id, questions=questions, asked=asked))
     db.commit()
     return InterviewOut(vacancy_id=vacancy_id, title=vacancy.title, score=match.score, questions=questions)
 
@@ -448,7 +518,7 @@ def make_document(db: Session, vacancy_id: int, kind: str, refresh: bool) -> Doc
         "matched": ", ".join(match.matched) or "yoxdur",
         "missing": ", ".join(match.missing) or "yoxdur",
         "vacancy_text": vacancy.raw_text[:3000],
-        "cv_text": cv.text[:6000],
+        "cv_text": learned.cv_text_for(db, cv, 6000),
     }
     try:
         result = writer.invoke(inputs)
@@ -576,8 +646,25 @@ def mark_reminded(application_id: int, db: Session = Depends(get_db)):
 
 @app.post("/process-new", response_model=ProcessNewOut)
 def process_new(db: Session = Depends(get_db)):
-    """Yeni vakansiyaları yoxlayır və qiymətləndirir. Köhnələrə toxunmur, ona görə tez-tez çağırmaq olar."""
-    scored, checked, errors = 0, 0, []
+    """Yeni vakansiyaları yoxlayır və qiymətləndirir. Hazır olanlara toxunmur, ona görə tez-tez çağırmaq olar."""
+    scored, checked, detailed, errors = 0, 0, 0, []
+
+    # Səviyyə, təcrübə və yaş sonradan əlavə olunub: köhnə vakansiyalarda burada bir dəfə doldurulur.
+    # Bacarıqlara toxunmuruq, yoxsa hesablanmış bal onlara uyğun gəlməzdi.
+    outdated = select(Vacancy).where(Vacancy.extract_version < EXTRACT_VERSION)
+    for vacancy in db.scalars(outdated).all():
+        try:
+            data = get_chain().invoke({"text": vacancy.raw_text})
+            for field in ("seniority", "experience_min", "experience_max", "age_min", "age_max"):
+                setattr(vacancy, field, getattr(data, field))
+            vacancy.extract_version = EXTRACT_VERSION
+            db.commit()
+            detailed += 1
+        except Exception as e:
+            db.rollback()
+            errors.append(f"Gemini xətası: {str(e)[:200]}")
+    if detailed:
+        bump_version()
 
     unchecked = db.scalars(select(Vacancy).where(Vacancy.suspicion_level.is_(None))).all()
     for vacancy in unchecked:
@@ -591,7 +678,7 @@ def process_new(db: Session = Depends(get_db)):
     cv = db.scalar(select(Cv).order_by(Cv.id.desc()))
     if not cv:
         errors.append("CV yüklənməyib, bal hesablanmadı.")
-        return ProcessNewOut(scored=scored, checked=checked, errors=errors)
+        return ProcessNewOut(scored=scored, checked=checked, detailed=detailed, errors=errors)
 
     unscored = db.scalars(
         select(Vacancy).where(Vacancy.id.not_in(select(Match.vacancy_id)))
@@ -603,7 +690,7 @@ def process_new(db: Session = Depends(get_db)):
         except HTTPException as e:
             db.rollback()
             errors.append(str(e.detail))
-    return ProcessNewOut(scored=scored, checked=checked, errors=errors)
+    return ProcessNewOut(scored=scored, checked=checked, detailed=detailed, errors=errors)
 
 
 @app.get("/alerts", response_model=list[AlertOut])
@@ -621,3 +708,219 @@ def mark_notified(vacancy_id: int, db: Session = Depends(get_db)):
     vacancy.notified_at = now()
     db.commit()
     return {"id": vacancy_id, "notified": True}
+
+
+@app.post("/learning-plan", response_model=PlanOut)
+def create_learning_plan(req: PlanIn, db: Session = Depends(get_db)):
+    """Ən faydalı çatmayan bacarıqlar üçün həftəlik plan yaradır. Köhnə planı əvəz edir."""
+    cv = latest_cv(db)
+    chosen = pick_skills(db, req.weeks)
+    if not chosen:
+        raise HTTPException(status_code=409, detail="Çatmayan bacarıq tapılmadı. Əvvəl vakansiyaları qiymətləndir.")
+    try:
+        weeks = make_weeks(chosen, learned.known_skills(db, cv.skills), req.hours_per_week, get_learning_chain())
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
+    db.execute(delete(LearningPlan))
+    plan = LearningPlan(hours_per_week=req.hours_per_week, weeks=weeks)
+    db.add(plan)
+    db.commit()
+    return plan
+
+
+@app.get("/learning-plan", response_model=PlanOut | None)
+def get_learning_plan(db: Session = Depends(get_db)):
+    """Hazırkı plan. Hələ yaradılmayıbsa, null qaytarır."""
+    return db.scalar(select(LearningPlan).order_by(LearningPlan.id.desc()))
+
+
+def update_task(db: Session, ref: TaskRef, changes: dict) -> LearningPlan:
+    """Plandakı bir tapşırığı dəyişir, qalanlarına toxunmur."""
+    # with_for_update: iki tapşırıq eyni anda dəyişsə, biri digərini silməsin.
+    # populate_existing: plan əvvəl oxunubsa, bazadakı ən son halını götürsün.
+    plan = db.get(LearningPlan, ref.plan_id, with_for_update=True, populate_existing=True)
+    check_task(plan, ref)
+    weeks = deepcopy(plan.weeks)  # yeni obyekt vermirsə, SQLAlchemy dəyişikliyi görmür
+    weeks[ref.week]["tasks"][ref.task].update(changes)
+    plan.weeks = weeks
+    db.commit()
+    return plan
+
+
+def check_task(plan: LearningPlan | None, ref: TaskRef) -> None:
+    if not plan or ref.week >= len(plan.weeks) or ref.task >= len(plan.weeks[ref.week]["tasks"]):
+        raise HTTPException(status_code=404, detail="Tapşırıq tapılmadı, səhifəni yenilə.")
+
+
+@app.patch("/learning-plan/task", response_model=PlanOut)
+def patch_task(req: TaskPatchIn, db: Session = Depends(get_db)):
+    """Tapşırığı "etdim" kimi qeyd edir və ya qeydini yazır."""
+    return update_task(db, req, req.model_dump(include={"done", "note"}, exclude_none=True))
+
+
+@app.post("/learning-plan/lesson", response_model=PlanOut)
+def task_lesson(req: LessonIn, db: Session = Depends(get_db)):
+    """Tapşırıq üçün dərs yazır. Bir dəfə yazılan dərs saxlanır, Gemini təkrar çağırılmır."""
+    plan = db.get(LearningPlan, req.plan_id)
+    check_task(plan, req)
+    week = plan.weeks[req.week]
+    task = week["tasks"][req.task]
+    if task.get("lesson") and not req.refresh:
+        return plan
+
+    try:
+        draft = write_lesson(week, req.task, learned.known_skills(db, latest_cv(db).skills), get_lesson_chain())
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
+    changes = {"lesson": draft.model_dump(include={"summary", "sections", "mistakes"})}
+    if not task.get("links"):  # linklərdən əvvəl yaradılmış köhnə plan
+        changes["links"] = make_links([(draft.doc_url, draft.search_query)])[0]
+    return update_task(db, req, changes)
+
+
+def find_chat(db: Session, req: CoachIn) -> tuple[dict, CoachChat | None]:
+    key = {
+        "plan_id": req.plan_id,
+        "mode": req.mode,
+        "week": -1 if req.mode == "planner" else req.week,
+        "task": req.task if req.mode == "quiz" else -1,
+    }
+    return key, db.scalar(select(CoachChat).filter_by(**key).execution_options(populate_existing=True))
+
+
+def coach_out(chat: CoachChat | None) -> CoachOut:
+    if not chat:
+        return CoachOut(messages=[])
+    finished, passed = coach.quiz_state(chat.quiz)
+    return CoachOut(messages=chat.messages, finished=finished, passed=passed)
+
+
+@app.post("/learning-plan/coach", response_model=CoachOut)
+def coach_reply(req: CoachIn, db: Session = Depends(get_db)):
+    """Köməkçi: yoxlama (quiz), nədən başlamaq (planner), müsahibə cavabı (interview).
+
+    message boşdursa, saxlanmış söhbət qaytarılır, yoxdursa, yenisi başlayır.
+    """
+    plan = db.get(LearningPlan, req.plan_id)
+    check_task(plan, TaskRef(plan_id=req.plan_id, week=req.week or 0, task=req.task or 0))
+    key, chat = find_chat(db, req)
+    fresh = chat is None or req.restart
+    if req.message is None and (req.mode == "planner" or not fresh):
+        return coach_out(chat)
+
+    week = plan.weeks[req.week or 0]
+    quiz = chat.quiz if chat else None
+    seen = len(chat.messages) if chat else 0
+    old = [] if fresh else chat.messages
+    mine = [coach.user(req.message)] if req.message else []
+    if req.mode == "interview" and not any(t["done"] for t in week["tasks"]):
+        raise HTTPException(
+            status_code=409,
+            detail="Bu həftədən hələ heç bir tapşırıq bitməyib. Əvvəl birini et və tik qoy, sonra onun haqqında danışarsan.",
+        )
+    if req.mode == "quiz" and not fresh and coach.quiz_state(quiz)[0]:
+        raise HTTPException(status_code=409, detail="Bu yoxlama bitib. Yenisini başlat.")
+
+    chains = get_coach_chains()
+    try:
+        if req.mode == "planner":
+            new = coach.advise(plan.weeks, plan.hours_per_week, old, req.message, chains["planner"])
+        elif req.mode == "interview":
+            text = req.message or "Bu bacarıq haqqında cavab hazırla."
+            new = coach.interview_answer(week, learned.cv_text_for(db, latest_cv(db), 5000), old, text, chains["interview"])
+        elif fresh:
+            mine = []  # yoxlama həmişə sualla başlayır
+            new, quiz = coach.start_quiz(week, week["tasks"][req.task], quiz["asked"] if quiz else [], chains["quiz"])
+        else:
+            new, quiz = coach.answer_quiz(week["tasks"][req.task], quiz, req.message, chains["grade"])
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
+
+    # Gemini yazana qədər başqa pəncərədən mesaj gəlibsə, onun üstünə yazmırıq.
+    _, chat = find_chat(db, req)
+    if (len(chat.messages) if chat else 0) != seen:
+        raise HTTPException(status_code=409, detail="Söhbət başqa pəncərədə dəyişib, səhifəni yenilə.")
+    if chat is None:
+        chat = CoachChat(**key)
+        db.add(chat)
+    chat.messages, chat.quiz = (old + mine + new)[-60:], quiz
+    db.commit()
+    return coach_out(chat)
+
+
+def finished_week(db: Session, ref: WeekRef) -> dict:
+    """Bitmiş həftəni qaytarır. Bitməmiş bacarıq CV-yə yazılmır."""
+    plan = db.get(LearningPlan, ref.plan_id)
+    if not plan or ref.week >= len(plan.weeks):
+        raise HTTPException(status_code=404, detail="Həftə tapılmadı, səhifəni yenilə.")
+    week = plan.weeks[ref.week]
+    if not all(t["done"] for t in week["tasks"]):
+        raise HTTPException(status_code=409, detail="Bu həftənin bütün tapşırıqları hələ bitməyib.")
+    return week
+
+
+@app.post("/learning-plan/cv-line", response_model=CvLineOut)
+def cv_line(req: WeekRef, db: Session = Depends(get_db)):
+    """Öyrənilən bacarıq üçün CV cümləsi təklif edir. Bazaya heç nə yazmır, qərarı istifadəçi verir."""
+    week = finished_week(db, req)
+    cv = latest_cv(db)
+    try:
+        line = learned.write_line(week, cv.text, get_cv_line_chain())
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
+    quizzes = db.scalars(
+        select(CoachChat).filter_by(plan_id=req.plan_id, mode="quiz", week=req.week)
+    ).all()
+    checked = sum(1 for q in quizzes if coach.quiz_state(q.quiz)[1])
+    return CvLineOut(skill=week["skill"], line=line, tasks=len(week["tasks"]), checked=checked)
+
+
+@app.get("/learned-skills", response_model=LearnedList)
+def get_learned(db: Session = Depends(get_db)):
+    cv = db.scalar(select(Cv).order_by(Cv.id.desc()))
+    return {
+        "learned": learned.learned_rows(db),
+        "known": learned.known_skills(db, cv.skills if cv else None),
+    }
+
+
+@app.post("/learned-skills", response_model=LearnedChange)
+def add_learned(req: LearnedIn, db: Session = Depends(get_db)):
+    """Təsdiqlənmiş cümləni CV-yə əlavə edir. Sonra /process-new çağırılmalıdır ki, ballar yenilənsin."""
+    week = finished_week(db, req)
+    cv = latest_cv(db)
+    skill = week["skill"]
+    if db.scalar(select(LearnedSkill).where(LearnedSkill.skill == skill)):
+        raise HTTPException(status_code=409, detail=f"{skill} artıq CV-nə əlavə olunub.")
+    line = learned.with_skill_name(req.line, skill)
+    try:
+        embedding = embed(line)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
+    row = LearnedSkill(skill=skill, line=line, embedding=embedding)
+    db.add(row)
+    db.flush()  # row.id almaq üçün
+    learned.add_chunk(db, cv, row)
+    rescored = learned.reset_scores(db, Match.missing.any(skill))
+    db.commit()
+    bump_version()
+    return LearnedChange(skill=skill, line=line, rescored=rescored)
+
+
+@app.delete("/learned-skills/{learned_id}", response_model=LearnedChange)
+def remove_learned(learned_id: int, db: Session = Depends(get_db)):
+    """Bacarığı CV-dən geri götürür."""
+    row = db.get(LearnedSkill, learned_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Bacarıq tapılmadı, səhifəni yenilə.")
+    learned.remove_chunk(db, row)
+    rescored = learned.reset_scores(db, Match.matched.any(row.skill))
+    change = LearnedChange(skill=row.skill, line=row.line, rescored=rescored)
+    db.delete(row)
+    db.commit()
+    bump_version()
+    return change

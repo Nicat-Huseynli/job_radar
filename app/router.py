@@ -29,7 +29,7 @@ ROUTER_PROMPT = ChatPromptTemplate.from_messages(
             "Classify the user's question about job vacancies into one route.\n"
             "- 'sql': statistics, counting, ranking, filtering by structured fields: "
             "top N vacancies by match score, most requested skills, most common missing "
-            "skills, how many are remote, salary ranges, which company has most vacancies, "
+            "skills, how many are remote, salary ranges, how many junior or senior vacancies, which company has most vacancies, "
             "job applications sent and their status.\n"
             "- 'rag': questions about the content of a specific vacancy or the CV: "
             "what a vacancy requires, responsibilities, whether the CV has some experience, "
@@ -52,7 +52,8 @@ class SqlQuery(BaseModel):
 
 SCHEMA = """
 Table vacancies(id, title, company, skills text[], salary_min int, salary_max int,
-                currency, is_remote bool, location, source_url, created_at,
+                currency, is_remote bool, location, seniority text, experience_min int,
+                experience_max int, age_min int, age_max int, source_url, created_at,
                 suspicion_level text, suspicion_score int 0-100)
 Table matches(id, vacancy_id -> vacancies.id, cv_id, score int 0-100,
               coverage float, similarity float,
@@ -60,6 +61,8 @@ Table matches(id, vacancy_id -> vacancies.id, cv_id, score int 0-100,
 Table applications(id, vacancy_id -> vacancies.id, status text, applied_at, status_changed_at)
 applications.status is 'göndərildi', 'cavab gözlənilir', 'müsahibə' or 'rədd'.
 Notes: 'matched' = vacancy skills the CV covers, 'missing' = vacancy skills the CV lacks.
+seniority is 'intern', 'junior', 'middle', 'senior' or 'unknown' (not stated); NULL means not checked yet.
+experience_* are the years asked and age_* the candidate age limits; NULL means not stated.
 suspicion_level is 'normal', 'diqqət' or 'şübhəli'; NULL means not checked yet.
 To count skills use unnest(), e.g. SELECT s, COUNT(*) FROM vacancies, unnest(skills) s GROUP BY s.
 """

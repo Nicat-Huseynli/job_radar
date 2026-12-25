@@ -22,6 +22,21 @@ Rules:
 - currency: AZN, USD or EUR, only if a salary amount is given.
 - is_remote: true if remote work is allowed, false if it is clearly on-site, null if not stated.
 - location: city or country if stated.
+- seniority: the level of the job, decided in this order:
+  1. A level word in the title or text. intern: "intern", "təcrübəçi", "стажёр".
+     junior: "junior", "kiçik mütəxəssis", "младший". middle: "middle", "mid-level".
+     senior: "senior", "lead", "head", "böyük mütəxəssis", "baş mütəxəssis", "старший".
+     The plain word "mütəxəssis" or "specialist" is NOT a level.
+  2. No level word: the minimum years of experience asked. Up to 1 year or "no experience
+     needed" is junior, 2-4 years is middle, 5 or more is senior.
+  3. Neither is written: "unknown".
+  If the vacancy is open to several levels, choose the LOWEST one.
+- experience_min / experience_max: total years of work experience asked, whole numbers.
+  "3+ years" or "minimum 3 il" is min 3, max null. "2-3 years" is min 2, max 3. Less than a
+  year is min 0, max 1. "No experience needed" is min 0, max 0. If there are separate years
+  for single tools, use the overall requirement. For several levels use the LOWEST one.
+- age_min / age_max: age limits for the CANDIDATE ("Yaş: 25-40" is 25 and 40). The age of
+  the company or the team is NOT this. Not written: null.
 """
 
 PROMPT = ChatPromptTemplate.from_messages(

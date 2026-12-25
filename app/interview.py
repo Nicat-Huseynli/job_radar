@@ -6,6 +6,8 @@ from pydantic import BaseModel, Field
 
 # Müsahibə hazırlığı yalnız bal bu həddən yüksək olanda açılır (layihə qeydlərində: 70).
 INTERVIEW_MIN_SCORE = 70
+# Gemini-yə "bunları təkrarlama" kimi göndərilən son sualların sayı (5 dəfəlik sual).
+ASKED_LIMIT = 40
 
 
 class InterviewQuestion(BaseModel):
@@ -35,14 +37,17 @@ PROMPT = ChatPromptTemplate.from_messages(
             "English (Python, FastAPI, Docker...).\n"
             "Sample answers: first person, 3-5 sentences, concrete. Use ONLY experience "
             "that is written in the CV excerpt. Do not invent projects, companies, years "
-            "or numbers.",
+            "or numbers.\n\n"
+            "Do not repeat or rephrase any of the already asked questions. Cover other "
+            "topics, or other sides of the same skills.",
         ),
         (
             "human",
             "Vacancy: {title} | {company}\nRequired skills: {skills}\n"
             "Vacancy text:\n{vacancy_text}\n\n"
             "CV skills that match: {matched}\nRequired skills missing in CV: {missing}\n\n"
-            "CV excerpt:\n{cv_text}",
+            "CV excerpt:\n{cv_text}\n\n"
+            "Already asked questions:\n{asked}",
         ),
     ]
 )
@@ -52,7 +57,7 @@ def build_interview_chain(llm=None):
     if llm is None:
         llm = ChatGoogleGenerativeAI(
             model=os.environ.get("GEMINI_MODEL", "gemini-3.7-flash"),
-            temperature=0.4,
+            temperature=0.8,  # yüksək olanda suallar daha müxtəlif alınır
             timeout=90,
             max_retries=3,
         )

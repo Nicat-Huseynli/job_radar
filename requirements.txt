@@ -9,3 +9,5 @@ pypdf
 python-multipart
 langchain-text-splitters
 redis
+httpx
+beautifulsoup4

@@ -15,7 +15,8 @@ DB_NAME = os.environ["POSTGRES_DB"]
 # Vakansiyanın bütöv mətni (raw_text) və vektorlar (embedding) buraya daxil deyil.
 VACANCY_COLUMNS = [
     "id", "title", "company", "skills", "salary_min", "salary_max",
-    "currency", "is_remote", "location", "source_url", "created_at",
+    "currency", "is_remote", "location", "seniority", "experience_min", "experience_max",
+    "age_min", "age_max", "source_url", "created_at",
     "suspicion_level", "suspicion_score",
 ]
 

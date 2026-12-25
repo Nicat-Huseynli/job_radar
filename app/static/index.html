@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>İş Radarı</title>
+  <script>
+    // Seçilmiş rejimi səhifə çəkilməzdən əvvəl qoyur ki, ekran yanıb-sönməsin.
+    document.documentElement.dataset.theme =
+      localStorage.getItem("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  </script>
+  <link rel="stylesheet" href="/static/panel.css">
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <h1>İş Radarı</h1>
+      <nav role="tablist" aria-label="Bölmələr">
+        <button role="tab" data-tab="vacancies" aria-selected="true">Vakansiyalar</button>
+        <button role="tab" data-tab="skills" aria-selected="false">Çatmayan bacarıqlar</button>
+        <button role="tab" data-tab="plan" aria-selected="false">Öyrənmə planı</button>
+        <button role="tab" data-tab="applications" aria-selected="false">Müraciətlər</button>
+        <button role="tab" data-tab="chat" aria-selected="false">Sual ver</button>
+        <button role="tab" data-tab="add" aria-selected="false">Əlavə et</button>
+      </nav>
+      <button id="theme" type="button"></button>
+    </div>
+  </header>
+
+  <main>
+    <section id="tab-vacancies" class="split">
+      <div class="side">
+        <figure class="radar-box">
+          <div id="radar" class="radar"></div>
+          <figcaption id="radar-caption"></figcaption>
+        </figure>
+        <div class="toolbar">
+          <label class="check"><input type="checkbox" id="only-high"> Yalnız 70 və yuxarı</label>
+          <span id="vacancy-count" class="muted"></span>
+        </div>
+        <label class="check" id="age-filter" hidden><input type="checkbox" id="age-ok"> Yaşı uyğun olmayanları gizlət</label>
+        <select id="level" aria-label="Səviyyə">
+          <option value="">Bütün səviyyələr</option>
+          <option value="intern junior">Intern və junior</option>
+          <option value="middle">Middle</option>
+          <option value="senior">Senior</option>
+          <option value="unknown">Səviyyə yazılmayıb</option>
+        </select>
+        <ul id="vacancy-list" class="list"></ul>
+      </div>
+      <article id="vacancy-detail" class="card"></article>
+    </section>
+
+    <section id="tab-skills" hidden>
+      <h2>Nəyi öyrənsən, daha çox qapı açılar?</h2>
+      <p class="muted">CV-ndə olmayan bacarıqlar. Rəqəm onu neçə vakansiyanın istədiyini göstərir. Birinə bas, vakansiyaları gör.</p>
+      <div id="skills-chart" class="card"></div>
+    </section>
+
+    <section id="tab-plan" hidden>
+      <h2>Həftəlik öyrənmə planı</h2>
+      <p class="muted">Hər həftə bir bacarıq. Əvvəl sənə yaxın vakansiyaların ən çox istədikləri gəlir. Tapşırığa basanda onun dərsi açılır.</p>
+      <form id="plan-form" class="row">
+        <label>Neçə həftə <input id="plan-weeks" type="number" min="1" max="8" value="4" required></label>
+        <label>Həftədə neçə saat <input id="plan-hours" type="number" min="2" max="40" value="8" required></label>
+        <button class="primary">Plan yarat</button>
+      </form>
+      <div id="cv-offers"></div>
+      <div class="plan-layout">
+        <div id="plan"></div>
+        <aside id="coach" class="card" hidden>
+          <h2>Köməkçi</h2>
+          <p id="coach-topic" class="title"></p>
+          <div id="coach-log" role="log" tabindex="0" aria-label="Söhbət"></div>
+          <div id="coach-actions" class="row"></div>
+          <form id="coach-form">
+            <textarea id="coach-input" rows="2" maxlength="2000" required aria-label="Mesajın"></textarea>
+            <button class="primary">Göndər</button>
+          </form>
+        </aside>
+      </div>
+    </section>
+
+    <section id="tab-applications" hidden>
+      <h2>Müraciətlər</h2>
+      <div id="application-board" class="board"></div>
+    </section>
+
+    <section id="tab-chat" hidden>
+      <h2>Radardan soruş</h2>
+      <form id="chat-form" class="row">
+        <input id="chat-question" required minlength="3" aria-label="Sual" placeholder="Sualını yaz">
+        <button class="primary">Soruş</button>
+      </form>
+      <div id="chat-examples" class="row examples">
+        <button type="button">Mənə ən uyğun 5 vakansiya hansıdır?</button>
+        <button type="button">Ən çox istənilən, amma məndə olmayan bacarıq hansıdır?</button>
+        <button type="button">Neçə vakansiya uzaqdan işdir?</button>
+      </div>
+      <div id="chat-answer" aria-live="polite"></div>
+    </section>
+
+    <section id="tab-add" class="columns" hidden>
+      <form id="vacancy-form" class="card stack">
+        <h2>Vakansiya əlavə et</h2>
+        <label>Vakansiyanın linki
+          <input id="vacancy-url" type="url" placeholder="https://">
+        </label>
+        <label>Mətni (link açılmasa və ya link yoxdursa)
+          <textarea id="vacancy-text" minlength="30" rows="8"></textarea>
+        </label>
+        <button class="primary">Əlavə et və qiymətləndir</button>
+      </form>
+
+      <div class="add-side">
+      <form id="cv-form" class="card stack">
+        <h2>CV</h2>
+        <p id="cv-info"></p>
+        <div id="cv-learned"></div>
+        <label>Yeni CV (PDF)
+          <input id="cv-file" type="file" accept="application/pdf,.pdf" required>
+        </label>
+        <p class="muted">Yeni CV köhnəsini əvəz edir. Ballar yenidən hesablanır, hazır sənədlər və müsahibə sualları silinir.</p>
+        <button>Yüklə</button>
+      </form>
+
+      <form id="profile-form" class="card stack">
+        <h2>Yaş</h2>
+        <label>Doğum ilin
+          <input id="birth-year" type="number" min="1940" max="2015" placeholder="Məsələn: 2000">
+        </label>
+        <p class="muted">Elanın yaş tələbi sənə uyğun deyilsə, xəbərdarlıq görünəcək. Bala təsir etmir, Gemini-yə göndərilmir.</p>
+        <button>Yadda saxla</button>
+      </form>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" role="status" hidden></div>
+  <script src="/static/panel.js"></script>
+</body>
+</html>
