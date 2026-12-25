@@ -1,6 +1,8 @@
 from datetime import datetime
 
 from pgvector.sqlalchemy import Vector
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import UniqueConstraint
 from sqlalchemy import ARRAY, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -27,6 +29,11 @@ class Vacancy(Base):
     source_url: Mapped[str | None] = mapped_column(String(1000))
     raw_text: Mapped[str] = mapped_column(Text)
     embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBED_DIM))
+    # Şübhəli vakansiya yoxlaması. Boşdursa, hələ yoxlanmayıb.
+    suspicion_level: Mapped[str | None] = mapped_column(String(20))
+    suspicion_score: Mapped[int | None] = mapped_column(Integer)
+    suspicion_signals: Mapped[list | None] = mapped_column(JSONB)
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # Telegram-a göndərilibsə
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -74,3 +81,46 @@ class Match(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class InterviewPrep(Base):
+    """Vakansiya üçün hazırlanmış müsahibə sualları (bir dəfə yaradılıb saxlanır)."""
+
+    __tablename__ = "interview_preps"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    vacancy_id: Mapped[int] = mapped_column(ForeignKey("vacancies.id", ondelete="CASCADE"), unique=True)
+    questions: Mapped[list] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Document(Base):
+    """Vakansiya üçün hazırlanmış sənəd: uyğunlaşdırılmış CV ('cv') və ya motivasiya məktubu ('letter')."""
+
+    __tablename__ = "documents"
+    __table_args__ = (UniqueConstraint("vacancy_id", "kind"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    vacancy_id: Mapped[int] = mapped_column(ForeignKey("vacancies.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20))
+    language: Mapped[str] = mapped_column(String(5))
+    content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Application(Base):
+    """Vakansiyaya müraciət və onun statusu. Hər vakansiya üçün bir sətir."""
+
+    __tablename__ = "applications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    vacancy_id: Mapped[int] = mapped_column(ForeignKey("vacancies.id", ondelete="CASCADE"), unique=True)
+    status: Mapped[str] = mapped_column(String(30))
+    note: Mapped[str | None] = mapped_column(Text)
+    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # xatırlatma göndərilibsə

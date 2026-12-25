@@ -16,6 +16,7 @@ DB_NAME = os.environ["POSTGRES_DB"]
 VACANCY_COLUMNS = [
     "id", "title", "company", "skills", "salary_min", "salary_max",
     "currency", "is_remote", "location", "source_url", "created_at",
+    "suspicion_level", "suspicion_score",
 ]
 
 
@@ -48,6 +49,13 @@ def ensure_readonly_role() -> bool:
             )
         )
         raw.execute(sql.SQL("GRANT SELECT ON matches TO {}").format(user))
+        # Müraciətlər: şəxsi qeydlər (note) xaric.
+        raw.execute(
+            sql.SQL(
+                "GRANT SELECT (id, vacancy_id, status, applied_at, status_changed_at) "
+                "ON applications TO {}"
+            ).format(user)
+        )
     return True
 
 

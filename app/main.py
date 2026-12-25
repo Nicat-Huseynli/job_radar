@@ -1,19 +1,26 @@
 import time
 from contextlib import asynccontextmanager
 from functools import lru_cache
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 from app.database import Base, engine, get_db
+from app.alerts import ALERT_MIN_SCORE, pending_alerts
+from app.applications import REMINDER_DAYS, due_reminders, list_applications, now, set_status
 from app.dedupe import find_duplicate
 from app.cache import bump_version, cache_get, cache_set
 from app.cv import pdf_to_text, split_text
 from app.embeddings import embed, embed_many, embed_question, vacancy_text
 from app.rag import build_answer_chain, format_context, retrieve
+from app.documents import build_cv_writer, build_letter_writer, find_claimed_missing
+from app.interview import INTERVIEW_MIN_SCORE, build_interview_chain
 from app.matcher import build_cv_chain, build_match_chain, get_cv_skills, score_vacancy
-from app.models import Cv, CvChunk, Match, Vacancy
+from app.models import Application, Cv, CvChunk, Document, InterviewPrep, Match, Vacancy
 from app.extractor import build_chain
 from app.db_readonly import ensure_readonly_role, readonly_engine
 from app.router import (
@@ -24,7 +31,8 @@ from app.router import (
     validate_sql,
 )
 from app.skills import normalize_skills
-from app.schemas import ChatRequest, ChatResponse, MatchOut, MissingSkill, AskRequest, AskResponse, AskSource, CvOut, ExtractRequest, ExtractResult, VacancyCreate, VacancyOut
+from app.suspicion import build_suspicion_chain, check_text
+from app.schemas import AlertOut, ProcessNewOut, ApplicationIn, ApplicationOut, ApplicationStatus, CheckTextRequest, SuspicionOut, VacancySuspicionOut, DocumentOut, InterviewOut, ChatRequest, ChatResponse, MatchOut, MissingSkill, AskRequest, AskResponse, AskSource, CvOut, ExtractRequest, ExtractResult, VacancyCreate, VacancyOut
 
 
 @asynccontextmanager
@@ -37,11 +45,44 @@ async def lifespan(app: FastAPI):
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS embedding vector(768)"))
         conn.execute(text("ALTER TABLE cvs ADD COLUMN IF NOT EXISTS skills text[]"))
+        conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS suspicion_level varchar(20)"))
+        conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS suspicion_score integer"))
+        conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS suspicion_signals jsonb"))
+        conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS notified_at timestamptz"))
     ensure_readonly_role()  # SQL yolu üçün yalnız oxuya bilən istifadəçi
     yield
 
 
 app = FastAPI(title="İş Radarı", lifespan=lifespan)
+
+# Veb panel: http://localhost:8000 açanda app/static qovluğundakı səhifə gəlir.
+STATIC_DIR = Path(__file__).parent / "static"
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def panel():
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@lru_cache
+def get_suspicion_chain():
+    return build_suspicion_chain()
+
+
+@lru_cache
+def get_cv_writer():
+    return build_cv_writer()
+
+
+@lru_cache
+def get_letter_writer():
+    return build_letter_writer()
+
+
+@lru_cache
+def get_interview_chain():
+    return build_interview_chain()
 
 
 @lru_cache
@@ -163,7 +204,9 @@ def upload_cv(file: UploadFile, db: Session = Depends(get_db)):
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
 
-    # Köhnə CV-ni silir, yenisini yazır.
+    # Köhnə CV-ni və ondan yaranmış sənədləri silir, yenisini yazır.
+    db.execute(delete(Document))
+    db.execute(delete(InterviewPrep))
     db.execute(delete(CvChunk))
     db.execute(delete(Cv))
     cv = Cv(filename=file.filename, text=cv_text)
@@ -218,6 +261,7 @@ def match_out(match: Match, vacancy: Vacancy) -> MatchOut:
         similarity=match.similarity,
         matched=match.matched,
         missing=match.missing,
+        suspicion_level=vacancy.suspicion_level,
     )
 
 
@@ -336,3 +380,244 @@ def run_chat(req: ChatRequest, db: Session) -> ChatResponse:
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
     return ChatResponse(route="sql", answer=answer, sql=query)
+
+
+@app.post("/vacancies/{vacancy_id}/interview", response_model=InterviewOut)
+def interview_prep(vacancy_id: int, refresh: bool = False, db: Session = Depends(get_db)):
+    """Bal 70-dən yüksək vakansiya üçün müsahibə sualları və nümunə cavablar hazırlayır."""
+    vacancy = db.get(Vacancy, vacancy_id)
+    if not vacancy:
+        raise HTTPException(status_code=404, detail="Vakansiya tapılmadı.")
+    match = db.scalar(select(Match).where(Match.vacancy_id == vacancy_id))
+    if not match:
+        raise HTTPException(status_code=409, detail="Əvvəl bu vakansiyanı qiymətləndir (POST /vacancies/{id}/score).")
+    if match.score < INTERVIEW_MIN_SCORE:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Bal {match.score}-dir. Müsahibə hazırlığı {INTERVIEW_MIN_SCORE}-dən yüksək bal üçündür.",
+        )
+
+    saved = db.scalar(select(InterviewPrep).where(InterviewPrep.vacancy_id == vacancy_id))
+    if saved and not refresh:
+        return InterviewOut(vacancy_id=vacancy_id, title=vacancy.title, score=match.score, questions=saved.questions)
+
+    cv = latest_cv(db)
+    try:
+        result = get_interview_chain().invoke(
+            {
+                "title": vacancy.title,
+                "company": vacancy.company or "məlum deyil",
+                "skills": ", ".join(vacancy.skills or []),
+                "vacancy_text": vacancy.raw_text[:2500],
+                "matched": ", ".join(match.matched) or "yoxdur",
+                "missing": ", ".join(match.missing) or "yoxdur",
+                "cv_text": cv.text[:2500],
+            }
+        )
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
+
+    questions = [q.model_dump() for q in result.questions]
+    if saved:
+        saved.questions = questions
+    else:
+        db.add(InterviewPrep(vacancy_id=vacancy_id, questions=questions))
+    db.commit()
+    return InterviewOut(vacancy_id=vacancy_id, title=vacancy.title, score=match.score, questions=questions)
+
+
+def make_document(db: Session, vacancy_id: int, kind: str, refresh: bool) -> DocumentOut:
+    """Vakansiya üçün CV və ya motivasiya məktubu yaradır, bazada saxlayır."""
+    vacancy = db.get(Vacancy, vacancy_id)
+    if not vacancy:
+        raise HTTPException(status_code=404, detail="Vakansiya tapılmadı.")
+    match = db.scalar(select(Match).where(Match.vacancy_id == vacancy_id))
+    if not match:
+        raise HTTPException(status_code=409, detail="Əvvəl bu vakansiyanı qiymətləndir (POST /vacancies/{id}/score).")
+
+    saved = db.scalar(select(Document).where(Document.vacancy_id == vacancy_id, Document.kind == kind))
+    if saved and not refresh:
+        return DocumentOut(vacancy_id=vacancy_id, kind=kind, language=saved.language, content=saved.content)
+
+    cv = latest_cv(db)
+    writer = get_cv_writer() if kind == "cv" else get_letter_writer()
+    inputs = {
+        "title": vacancy.title,
+        "company": vacancy.company or "məlum deyil",
+        "skills": ", ".join(vacancy.skills or []),
+        "matched": ", ".join(match.matched) or "yoxdur",
+        "missing": ", ".join(match.missing) or "yoxdur",
+        "vacancy_text": vacancy.raw_text[:3000],
+        "cv_text": cv.text[:6000],
+    }
+    try:
+        result = writer.invoke(inputs)
+        # Yoxlama: tərtib olunmuş CV-də "çatmayan" bacarıq olmamalıdır. Varsa, bir dəfə yenidən cəhd edirik.
+        if kind == "cv" and find_claimed_missing(result.content, match.missing):
+            result = writer.invoke(inputs)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
+
+    if kind == "cv":
+        claimed = find_claimed_missing(result.content, match.missing)
+        if claimed:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Yaradılan CV-də səndə olmayan bacarıq göründü: {', '.join(claimed)}. Təkrar cəhd et.",
+            )
+
+    if saved:
+        saved.language, saved.content = result.language, result.content
+    else:
+        db.add(Document(vacancy_id=vacancy_id, kind=kind, language=result.language, content=result.content))
+    db.commit()
+    return DocumentOut(vacancy_id=vacancy_id, kind=kind, language=result.language, content=result.content)
+
+
+@app.post("/vacancies/{vacancy_id}/tailored-cv", response_model=DocumentOut)
+def tailored_cv(vacancy_id: int, refresh: bool = False, db: Session = Depends(get_db)):
+    """CV-ni vakansiyanın dilində və ona uyğun hazırlayır (yalnız real təcrübə, yeni bacarıq əlavə olunmur)."""
+    return make_document(db, vacancy_id, "cv", refresh)
+
+
+@app.post("/vacancies/{vacancy_id}/cover-letter", response_model=DocumentOut)
+def cover_letter(vacancy_id: int, refresh: bool = False, db: Session = Depends(get_db)):
+    """Vakansiyanın dilində qısa motivasiya məktubu yazır."""
+    return make_document(db, vacancy_id, "letter", refresh)
+
+
+def check_and_save(db: Session, vacancy: Vacancy) -> VacancySuspicionOut:
+    try:
+        result = check_text(vacancy.raw_text, get_suspicion_chain())
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
+    vacancy.suspicion_level = result["level"]
+    vacancy.suspicion_score = result["score"]
+    vacancy.suspicion_signals = result["signals"]
+    db.commit()
+    bump_version()
+    return VacancySuspicionOut(vacancy_id=vacancy.id, title=vacancy.title, **result)
+
+
+@app.post("/check-text", response_model=SuspicionOut)
+def check_raw_text(req: CheckTextRequest):
+    """Mətni şübhəli əlamətlərə görə yoxlayır, bazaya heç nə yazmır."""
+    try:
+        return check_text(req.text, get_suspicion_chain())
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
+
+
+@app.post("/vacancies/{vacancy_id}/check", response_model=VacancySuspicionOut)
+def check_vacancy(vacancy_id: int, db: Session = Depends(get_db)):
+    """Bazadakı bir vakansiyanı yoxlayır və nəticəni saxlayır."""
+    vacancy = db.get(Vacancy, vacancy_id)
+    if not vacancy:
+        raise HTTPException(status_code=404, detail="Vakansiya tapılmadı.")
+    return check_and_save(db, vacancy)
+
+
+@app.post("/check-all", response_model=list[VacancySuspicionOut])
+def check_all(db: Session = Depends(get_db)):
+    """Bazadakı bütün vakansiyaları yoxlayır (hər biri üçün bir Gemini çağırışı)."""
+    vacancies = db.scalars(select(Vacancy).order_by(Vacancy.id)).all()
+    results = [check_and_save(db, v) for v in vacancies]
+    return sorted(results, key=lambda r: r.score, reverse=True)
+
+
+def application_out(application: Application, vacancy: Vacancy) -> ApplicationOut:
+    return ApplicationOut(
+        id=application.id,
+        vacancy_id=vacancy.id,
+        title=vacancy.title,
+        company=vacancy.company,
+        source_url=vacancy.source_url,
+        status=application.status,
+        note=application.note,
+        applied_at=application.applied_at,
+        status_changed_at=application.status_changed_at,
+        days_in_status=(now() - application.status_changed_at).days,
+    )
+
+
+@app.put("/vacancies/{vacancy_id}/application", response_model=ApplicationOut)
+def save_application(vacancy_id: int, req: ApplicationIn, db: Session = Depends(get_db)):
+    """Müraciəti qeyd edir və ya statusunu dəyişir."""
+    vacancy = db.get(Vacancy, vacancy_id)
+    if not vacancy:
+        raise HTTPException(status_code=404, detail="Vakansiya tapılmadı.")
+    application = set_status(db, vacancy_id, req.status, req.note)
+    bump_version()
+    return application_out(application, vacancy)
+
+
+@app.get("/applications", response_model=list[ApplicationOut])
+def get_applications(status: ApplicationStatus | None = None, db: Session = Depends(get_db)):
+    """Bütün müraciətlər, istəsən yalnız bir status üzrə."""
+    return [application_out(a, v) for a, v in list_applications(db, status)]
+
+
+@app.get("/applications/due-reminders", response_model=list[ApplicationOut])
+def get_due_reminders(days: int = REMINDER_DAYS, db: Session = Depends(get_db)):
+    """7 gündür cavabsız qalan müraciətlər (sınaq üçün days=0 yaz)."""
+    return [application_out(a, v) for a, v in due_reminders(db, days)]
+
+
+@app.post("/applications/{application_id}/reminded")
+def mark_reminded(application_id: int, db: Session = Depends(get_db)):
+    """Xatırlatma göndəriləndən sonra çağırılır ki, eyni xatırlatma təkrar getməsin."""
+    application = db.get(Application, application_id)
+    if not application:
+        raise HTTPException(status_code=404, detail="Müraciət tapılmadı.")
+    application.reminded_at = now()
+    db.commit()
+    return {"id": application_id, "reminded": True}
+
+
+@app.post("/process-new", response_model=ProcessNewOut)
+def process_new(db: Session = Depends(get_db)):
+    """Yeni vakansiyaları yoxlayır və qiymətləndirir. Köhnələrə toxunmur, ona görə tez-tez çağırmaq olar."""
+    scored, checked, errors = 0, 0, []
+
+    unchecked = db.scalars(select(Vacancy).where(Vacancy.suspicion_level.is_(None))).all()
+    for vacancy in unchecked:
+        try:
+            check_and_save(db, vacancy)
+            checked += 1
+        except HTTPException as e:  # biri alınmasa, qalanları davam edir
+            db.rollback()
+            errors.append(str(e.detail))
+
+    cv = db.scalar(select(Cv).order_by(Cv.id.desc()))
+    if not cv:
+        errors.append("CV yüklənməyib, bal hesablanmadı.")
+        return ProcessNewOut(scored=scored, checked=checked, errors=errors)
+
+    unscored = db.scalars(
+        select(Vacancy).where(Vacancy.id.not_in(select(Match.vacancy_id)))
+    ).all()
+    for vacancy in unscored:
+        try:
+            score_with_gemini(db, vacancy, cv)
+            scored += 1
+        except HTTPException as e:
+            db.rollback()
+            errors.append(str(e.detail))
+    return ProcessNewOut(scored=scored, checked=checked, errors=errors)
+
+
+@app.get("/alerts", response_model=list[AlertOut])
+def get_alerts(min_score: int = ALERT_MIN_SCORE, db: Session = Depends(get_db)):
+    """Telegram-a göndəriləcək, hələ göndərilməmiş mesajlar."""
+    return pending_alerts(db, min_score)
+
+
+@app.post("/vacancies/{vacancy_id}/notified")
+def mark_notified(vacancy_id: int, db: Session = Depends(get_db)):
+    """Xəbərdarlıq göndəriləndən sonra çağırılır ki, eyni vakansiya təkrar getməsin."""
+    vacancy = db.get(Vacancy, vacancy_id)
+    if not vacancy:
+        raise HTTPException(status_code=404, detail="Vakansiya tapılmadı.")
+    vacancy.notified_at = now()
+    db.commit()
+    return {"id": vacancy_id, "notified": True}

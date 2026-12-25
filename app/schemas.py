@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -37,6 +38,8 @@ class VacancyOut(VacancyCreate):
 
     id: int
     created_at: datetime
+    suspicion_level: str | None = None  # "normal", "diqqət", "şübhəli"; None: yoxlanmayıb
+    suspicion_signals: list["SuspicionSignal"] | None = None
 
 
 class ExtractResult(BaseModel):
@@ -78,6 +81,7 @@ class MatchOut(BaseModel):
     similarity: float
     matched: list[str]
     missing: list[str]
+    suspicion_level: str | None = None
 
 
 class MissingSkill(BaseModel):
@@ -96,3 +100,78 @@ class ChatResponse(BaseModel):
     sources: list[AskSource] = []  # RAG yolunda tapılan vakansiyalar
     cached: bool = False  # cavab Redis-dən gəlibsə True
     took_ms: int = 0  # sorğunun neçə millisaniyə çəkdiyi
+
+
+class InterviewQuestionOut(BaseModel):
+    kind: str
+    skill: str | None
+    question: str
+    sample_answer: str
+
+
+class InterviewOut(BaseModel):
+    vacancy_id: int
+    title: str
+    score: int
+    questions: list[InterviewQuestionOut]
+
+
+class DocumentOut(BaseModel):
+    vacancy_id: int
+    kind: str  # "cv" və ya "letter"
+    language: str  # "az", "en" və ya "ru"
+    content: str
+
+
+class CheckTextRequest(BaseModel):
+    text: str = Field(min_length=30)
+
+
+class SuspicionSignal(BaseModel):
+    type: str
+    label: str
+    quote: str  # əlaməti göstərən sitat
+
+
+class SuspicionOut(BaseModel):
+    level: str
+    score: int
+    signals: list[SuspicionSignal]
+
+
+class VacancySuspicionOut(SuspicionOut):
+    vacancy_id: int
+    title: str
+
+
+ApplicationStatus = Literal["göndərildi", "cavab gözlənilir", "müsahibə", "rədd"]
+
+
+class ApplicationIn(BaseModel):
+    status: ApplicationStatus = "göndərildi"
+    note: str | None = None
+
+
+class ApplicationOut(BaseModel):
+    id: int
+    vacancy_id: int
+    title: str
+    company: str | None
+    source_url: str | None
+    status: str
+    note: str | None
+    applied_at: datetime
+    status_changed_at: datetime
+    days_in_status: int  # bu statusda neçə gündür
+
+
+class AlertOut(BaseModel):
+    kind: Literal["match", "reminder"]
+    text: str  # Telegram mesajının hazır mətni (HTML)
+    ack_path: str  # göndəriləndən sonra çağırılacaq ünvan
+
+
+class ProcessNewOut(BaseModel):
+    scored: int
+    checked: int
+    errors: list[str]
