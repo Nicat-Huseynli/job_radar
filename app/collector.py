@@ -1,7 +1,7 @@
 """jobsearch.az saytından yeni elanları özü tapıb gətirir.
 
-Saytı gəzmirik: sayt bütün elan linklərini sitemap.xml faylında özü verir. Oradan uyğun adlı
-yeni linkləri seçib hər dəfə bir neçəsini, aralarında fasilə ilə oxuyuruq.
+Saytı gəzmirik: sayt bütün elan linklərini sitemap.xml faylında özü verir. Oradan CV-yə görə
+tapılmış vəzifələrə (roles.py) uyğun yeni linkləri seçib hər dəfə bir neçəsini, aralarında fasilə ilə oxuyuruq.
 Hər sayt buna icazə vermir. Yeni sayt əlavə etməzdən əvvəl robots.txt və istifadə qaydalarını oxu.
 """
 import re
@@ -17,16 +17,12 @@ from sqlalchemy.orm import Session
 
 from app.models import SeenLink, Vacancy
 from app.page import PageError, get_html, html_to_text, job_posting, open_client, robots_rules
+from app.roles import matches_words
 
 SITEMAP_URL = "https://jobsearch.az/sitemap.xml"
 # Linkin sonu: şirkət-vəzifə-nömrə. Nömrə böyükdürsə, elan yenidir.
 VACANCY_URL = re.compile(r"https://jobsearch\.az/vacancies/([a-z0-9-]+)-(\d+)")
 
-# Linkdə bunlardan biri varsa, elan oxunur. Öz axtarışına görə dəyiş (ə → e, ş → s, ı → i yazılır).
-KEYWORDS = (
-    "ai", "ml", "llm", "python", "data", "developer", "backend", "back-end", "software",
-    "machine-learning", "suni-intellekt", "proqramlasdirici", "proqramci", "proqram-teminati",
-)
 MAX_PAGES = 10  # bir dəfəyə ən çoxu neçə elan oxunur
 PAUSE_SECONDS = 3  # iki səhifə arasında fasilə, sayta yük olmasın
 MAX_TRIES = 3  # açılmayan səhifəyə neçə dəfə cəhd edilir
@@ -35,17 +31,12 @@ MONTHS = ("yan", "fev", "mar", "apr", "may", "iyn", "iyl", "avq", "sen", "okt", 
 DEADLINE = re.compile(r"Son tarix\s*:?\s*(\d{1,2})\s+([a-z]{3})[a-z]*\.?\s+(\d{4})", re.IGNORECASE)
 
 
-def is_relevant(slug: str) -> bool:
-    """Söz bütöv uyğun gəlməlidir: 'ai' sözü 'aile' içində tapılmır."""
-    return any(f"-{word}-" in f"-{slug}-" for word in KEYWORDS)
-
-
-def relevant_links(sitemap: str) -> list[str]:
-    """Sitemap-dən uyğun elan linkləri, ən yenisi birinci."""
+def relevant_links(sitemap: str, words: set[str]) -> list[str]:
+    """Adında axtarılan sözlərdən biri olan elan linkləri, ən yenisi birinci."""
     found = {}
     for url in re.findall(r"<loc>\s*(.*?)\s*</loc>", sitemap):
         match = VACANCY_URL.fullmatch(unescape(url))
-        if match and is_relevant(match[1]):
+        if match and matches_words(match[1], words):
             found[match[0]] = int(match[2])
     return sorted(found, key=found.get, reverse=True)
 
@@ -91,13 +82,14 @@ def reason(error: Exception) -> str:
     return str(error).split(". ")[0]
 
 
-def collect(db: Session, save) -> dict:
-    """Yeni elanları oxuyub save(mətn, link) ilə bazaya yazır. save dublikat olanda True qaytarır."""
+def collect(db: Session, words: set[str], save) -> dict:
+    """words-ə uyğun yeni elanları oxuyub save(mətn, link) ilə bazaya yazır. save dublikat olanda True qaytarır."""
     result = {"added": [], "duplicates": 0, "expired": 0, "waiting": 0, "errors": []}
     with open_client() as client:
         try:
             rules = robots_rules(client, SITEMAP_URL)
-            links = new_links(db, relevant_links(get_html(client, SITEMAP_URL, rules, kind="xml").decode("utf-8", "replace")))
+            sitemap = get_html(client, SITEMAP_URL, rules, kind="xml").decode("utf-8", "replace")
+            links = new_links(db, relevant_links(sitemap, words))
         except (httpx.HTTPError, PageError) as e:
             result["errors"].append(f"Elan siyahısı oxunmadı: {reason(e)}")
             return result

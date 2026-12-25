@@ -82,6 +82,7 @@ class Cv(Owned, Base):
     filename: Mapped[str] = mapped_column(String(255))
     text: Mapped[str] = mapped_column(Text)
     skills: Mapped[list[str] | None] = mapped_column(ARRAY(String))  # ilk balda çıxarılır
+    roles: Mapped[list | None] = mapped_column(JSONB)  # axtarılan vəzifələr (roles.py), ilk yığımda tapılır
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

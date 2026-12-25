@@ -111,6 +111,8 @@ figcaption { margin-top: 14px; min-height: 3.1em; text-align: center; }
 .add-side { display: grid; gap: 24px; }
 #age-filter { margin-bottom: 12px; }
 #level { width: 100%; margin-bottom: 12px; }
+#fit { flex: 1; min-width: 0; }
+#vacancy-count { white-space: nowrap; }
 .list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .item { width: 100%; display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 14px; align-items: center; text-align: left; padding: 12px; border-color: transparent; border-radius: 16px; font-weight: inherit; }
 .item:hover { border-color: var(--brand); }
@@ -131,6 +133,8 @@ figcaption { margin-top: 14px; min-height: 3.1em; text-align: center; }
 .ring.low { --c: var(--muted); }
 .tags { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 0; list-style: none; }
 .tags li { border-radius: 10px; padding: 5px 12px; font-weight: 600; background: var(--mint); }
+#roles .tags { margin: 8px 0 10px; }
+#roles li button { border: 0; background: none; padding: 0 0 0 10px; font-weight: 800; }
 .tags.missing li { background: var(--coral); color: var(--on-coral); }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 72ch; }
 .notice { background: var(--coral); color: var(--on-coral); border-radius: 14px; padding: 14px 16px; margin-top: 20px; }

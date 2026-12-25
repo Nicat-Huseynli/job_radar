@@ -341,6 +341,15 @@ class LearnedChange(BaseModel):
     rescored: list[RescoredVacancy]  # balı yenidən hesablanmalı vakansiyalar
 
 
+class RoleOut(BaseModel):
+    title: str
+    words: list[str]  # elanın linkində axtarılan sözlər
+
+
+class RolesIn(BaseModel):
+    titles: list[str] = Field(max_length=20)  # saxlanılan vəzifələr, qalanları silinir
+
+
 class CollectOut(BaseModel):
     added: list[str]  # əlavə olunan vakansiyaların adları
     duplicates: int

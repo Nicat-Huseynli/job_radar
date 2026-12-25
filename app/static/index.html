@@ -50,7 +50,11 @@
           <figcaption id="radar-caption"></figcaption>
         </figure>
         <div class="toolbar">
-          <label class="check"><input type="checkbox" id="only-high"> Yalnız 70 və yuxarı</label>
+          <select id="fit" aria-label="CV-yə uyğunluq">
+            <option value="40">CV-mə uyğun olanlar</option>
+            <option value="70">Yalnız 70 və yuxarı</option>
+            <option value="0">Bütün vakansiyalar</option>
+          </select>
           <span id="vacancy-count" class="muted"></span>
         </div>
         <label class="check" id="age-filter" hidden><input type="checkbox" id="age-ok"> Yaşı uyğun olmayanları gizlət</label>
@@ -131,7 +135,8 @@
       <div class="add-side">
       <form id="collect-form" class="card stack">
         <h2>Avtomatik yığım</h2>
-        <p class="muted">jobsearch.az-da proqramlaşdırma, data və AI elanlarını axtarır, bir dəfəyə ən çoxu 10 elan oxuyur. 1-3 dəqiqə çəkə bilər.</p>
+        <p class="muted">CV-nə uyğun vəzifələri tapır və jobsearch.az-da yalnız onları axtarır. Bir dəfəyə ən çoxu 10 elan oxuyur, 1-3 dəqiqə çəkə bilər.</p>
+        <div id="roles"></div>
         <button>Yeni elanları gətir</button>
         <div id="collect-result" aria-live="polite"></div>
       </form>

@@ -115,7 +115,7 @@ function selectVacancy(id) {
 
 // Başqa bölmədən vakansiyanı açır.
 function resetFilters() {
-  $("only-high").checked = false;
+  $("fit").value = "0"; // yeni əlavə olunan vakansiya balı az olsa da görünsün
   $("level").value = "";
   $("age-ok").checked = false;
 }
@@ -194,12 +194,13 @@ function renderList() {
   if ($("age-filter").hidden) $("age-ok").checked = false;
   const visible = state.vacancies.filter(
     (v) =>
-      (!$("only-high").checked || v.match?.score >= INTERVIEW_MIN) &&
+      (v.match?.score ?? 100) >= Number($("fit").value) && // balı hələ yoxdursa, gizlətmirik
       (!$("age-ok").checked || !v.age_warning) &&
       (!levels || levels.split(" ").includes(v.seniority)),
   );
   if (!visible.some((v) => v.id === state.selected)) state.selected = visible[0]?.id ?? null;
-  $("vacancy-count").textContent = `${visible.length} vakansiya`;
+  const hidden = state.vacancies.length - visible.length;
+  $("vacancy-count").textContent = hidden ? `${visible.length} / ${state.vacancies.length}` : `${visible.length} vakansiya`;
   renderRadar(visible);
   $("vacancy-list").replaceChildren(
     ...visible.map((v) => {
@@ -1012,6 +1013,7 @@ $("chat-examples").onclick = (event) => {
 // ---------- Əlavə et ----------
 
 async function loadCv() {
+  renderRoles(await api("/roles"));
   $("birth-year").value = (await api("/profile")).birth_year ?? "";
   const { learned } = await api("/learned-skills");
   $("cv-learned").replaceChildren(...(learned.length ? [el("p", { className: "title", textContent: "Plandan əlavə olunanlar" })] : []), ...learned.map(learnedRow));
@@ -1039,12 +1041,37 @@ $("vacancy-form").onsubmit = (event) => {
   });
 };
 
+// Axtarılan vəzifələr CV-dən tapılır. İstəmədiyini siyahıdan çıxarmaq olur.
+function renderRoles(roles) {
+  if (!roles) {
+    $("roles").replaceChildren(el("p", { className: "small", textContent: "Vəzifələr ilk axtarışda CV-ndən tapılacaq." }));
+    return;
+  }
+  const again = el("button", { type: "button", className: "link", textContent: "CV-dən yenidən tap" });
+  again.onclick = () => busy(again, "Tapılır…", async () => renderRoles(await api("/roles", { method: "POST" })));
+  const items = roles.map((role) => {
+    const remove = el("button", { type: "button", textContent: "×", ariaLabel: `Axtarma: ${role.title}` });
+    remove.onclick = () =>
+      busy(remove, "…", async () => {
+        const titles = roles.filter((other) => other !== role).map((other) => other.title);
+        renderRoles(await api("/roles", sendJson("PUT", { titles })));
+      });
+    return el("li", { title: `Elanın adında axtarılır: ${role.words.join(", ")}` }, role.title, remove);
+  });
+  $("roles").replaceChildren(
+    el("p", { className: "title", textContent: roles.length ? "CV-nə görə axtarılır" : "Axtarılan vəzifə qalmayıb" }),
+    el("ul", { className: "tags" }, ...items),
+    again,
+  );
+}
+
 $("collect-form").onsubmit = (event) => {
   event.preventDefault();
   busy(event.submitter, "Elanlar oxunur…", async () => {
     $("collect-result").replaceChildren();
     const found = await api("/collect", { method: "POST" });
-    const { errors } = found.added.length ? await api("/process-new", { method: "POST" }) : { errors: [] };
+    const { errors } = await api("/process-new", { method: "POST" });
+    renderRoles(await api("/roles"));
     const problems = [...found.errors, ...errors];
     $("collect-result").replaceChildren(
       el("p", { className: "title", textContent: found.added.length ? `${found.added.length} yeni vakansiya əlavə olundu` : "Yeni vakansiya əlavə olunmadı" }),
@@ -1075,6 +1102,7 @@ $("cv-form").onsubmit = (event) => {
     const form = new FormData();
     form.append("file", $("cv-file").files[0]);
     await api("/cv", { method: "POST", body: form });
+    await api("/roles", { method: "POST" }).catch(() => null); // alınmasa, ilk axtarışda yenidən cəhd olunur
     const { errors } = await api("/process-new", { method: "POST" });
     event.target.reset();
     await loadCv();
@@ -1109,7 +1137,7 @@ async function openTab(name) {
 document.querySelector("nav").onclick = (event) => {
   if (event.target.dataset.tab) openTab(event.target.dataset.tab);
 };
-$("only-high").onchange = $("age-ok").onchange = $("level").onchange = () => {
+$("fit").onchange = $("age-ok").onchange = $("level").onchange = () => {
   renderList();
   renderDetail();
 };
@@ -1167,8 +1195,7 @@ async function showPanel(user) {
   $("auth").hidden = true;
   $("panel").hidden = $("logout").hidden = document.querySelector("nav").hidden = false;
   $("account-name").textContent = $("password-username").value = user.username;
-  // Bu ikisinin qadağasını API də yoxlayır, burada yalnız artıq düymələr gizlədilir.
-  $("collect-form").hidden = !user.is_owner;
+  // Qadağanı API də yoxlayır, burada yalnız artıq düymə gizlədilir.
   $("delete-account").hidden = user.is_owner;
   const hasCv = await api("/cv").then(() => true, () => false);
   await openTab(hasCv ? "vacancies" : "add");

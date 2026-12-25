@@ -36,6 +36,7 @@ from app.extractor import build_chain
 from app.page import PageError, fetch_vacancy_text
 from app.db_readonly import ensure_readonly_role, readonly_engine, run_readonly
 from app.protection import protect
+from app.roles import build_roles_chain, find_roles
 from app.router import (
     build_router_chain,
     build_sql_answer_chain,
@@ -45,7 +46,7 @@ from app.router import (
 )
 from app.skills import normalize_skills
 from app.suspicion import build_suspicion_chain, check_text
-from app.schemas import CoachIn, CoachOut, CollectOut, CvLineOut, LearnedChange, LearnedIn, LearnedList, WeekRef, LessonIn, ProfileIn, PlanIn, PlanOut, TaskPatchIn, TaskRef, AlertOut, ProcessNewOut, ApplicationIn, ApplicationOut, ApplicationStatus, CheckTextRequest, SuspicionOut, VacancySuspicionOut, DocumentOut, InterviewOut, ChatRequest, ChatResponse, MatchOut, MissingSkill, AskRequest, AskResponse, AskSource, CvOut, ExtractRequest, ExtractResult, VacancyCreate, VacancyOut
+from app.schemas import CoachIn, CoachOut, CollectOut, CvLineOut, RoleOut, RolesIn, LearnedChange, LearnedIn, LearnedList, WeekRef, LessonIn, ProfileIn, PlanIn, PlanOut, TaskPatchIn, TaskRef, AlertOut, ProcessNewOut, ApplicationIn, ApplicationOut, ApplicationStatus, CheckTextRequest, SuspicionOut, VacancySuspicionOut, DocumentOut, InterviewOut, ChatRequest, ChatResponse, MatchOut, MissingSkill, AskRequest, AskResponse, AskSource, CvOut, ExtractRequest, ExtractResult, VacancyCreate, VacancyOut
 
 
 @asynccontextmanager
@@ -58,6 +59,7 @@ async def lifespan(app: FastAPI):
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS embedding vector(768)"))
         conn.execute(text("ALTER TABLE cvs ADD COLUMN IF NOT EXISTS skills text[]"))
+        conn.execute(text("ALTER TABLE cvs ADD COLUMN IF NOT EXISTS roles jsonb"))
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS suspicion_level varchar(20)"))
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS suspicion_score integer"))
         conn.execute(text("ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS suspicion_signals jsonb"))
@@ -145,6 +147,11 @@ def get_sql_answer_chain():
 @lru_cache
 def get_cv_chain():
     return build_cv_chain()
+
+
+@lru_cache
+def get_roles_chain():
+    return build_roles_chain()
 
 
 @lru_cache
@@ -723,12 +730,69 @@ def score_new(db: Session, errors: list[str]) -> int:
     return scored
 
 
+def choose_roles(db: Session, cv: Cv) -> list[dict]:
+    """CV-yə uyğun vəzifələri Gemini ilə tapıb CV sətrində saxlayır."""
+    try:
+        skills = learned.known_skills(db, get_cv_skills(db, cv, get_cv_chain()))
+        roles = find_roles(skills, learned.cv_text_for(db, cv, 5000), get_roles_chain())
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gemini xətası: {str(e)[:200]}")
+    cv.roles = roles
+    db.commit()
+    return roles
+
+
+@app.get("/roles", response_model=list[RoleOut] | None)
+def get_roles(db: Session = Depends(get_db)):
+    """CV-yə görə axtarılan vəzifələr. Hələ tapılmayıbsa, null qaytarır."""
+    return db.scalar(select(Cv.roles).order_by(Cv.id.desc()))
+
+
+@app.post("/roles", response_model=list[RoleOut])
+def refresh_roles(db: Session = Depends(get_db)):
+    """Vəzifələri CV-dən yenidən tapır."""
+    return choose_roles(db, latest_cv(db))
+
+
+@app.put("/roles", response_model=list[RoleOut])
+def keep_roles(req: RolesIn, db: Session = Depends(get_db)):
+    """Yalnız adı göndərilən vəzifələri saxlayır, istəmədiklərin axtarılmır."""
+    cv = latest_cv(db)
+    cv.roles = [role for role in cv.roles or [] if role["title"] in req.titles]
+    db.commit()
+    return cv.roles
+
+
+def search_words(db: Session) -> set[str]:
+    """Sessiyanın istifadəçisi üçün elan adında axtarılan sözlər."""
+    cv = latest_cv(db)
+    roles = choose_roles(db, cv) if cv.roles is None else cv.roles
+    return {word for role in roles for word in role["words"]}
+
+
+def everyones_words(db: Session) -> tuple[set[str], list[str]]:
+    """n8n üçün: CV-si olan hər kəsin axtarış sözləri birlikdə. Birində xəta olsa, qalanları davam edir."""
+    words, errors = set(), []
+    for user_id in db.scalars(select(User.id)).all():
+        with SessionLocal() as own:
+            own.info["user_id"] = user_id
+            try:
+                if own.scalar(select(Cv.id)):
+                    words |= search_words(own)
+            except HTTPException as e:
+                errors.append(str(e.detail))
+    return words, errors
+
+
 collect_lock = Lock()
 
 
 @app.post("/collect", response_model=CollectOut)
-def collect_vacancies(db: Session = Depends(get_db)):
-    """jobsearch.az-dan yeni elanları gətirir. Balı sonra /process-new hesablayır."""
+def collect_vacancies(request: Request, db: Session = Depends(get_db)):
+    """jobsearch.az-dan CV-yə uyğun yeni elanları gətirir. Balı sonra /process-new hesablayır."""
+    words, errors = everyones_words(db) if request.state.by_n8n else (search_words(db), [])
+    if not words:
+        raise HTTPException(status_code=409, detail=errors[0] if errors else "Axtarılan vəzifə yoxdur. Vəzifələri CV-dən yenidən tap.")
     if not collect_lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="Yığım artıq gedir, bir az gözlə.")
 
@@ -737,7 +801,8 @@ def collect_vacancies(db: Session = Depends(get_db)):
         return result.vacancy.title, result.duplicate
 
     try:
-        return collect(db, save)
+        found = collect(db, words, save)
+        return {**found, "errors": errors + found["errors"]}
     finally:
         collect_lock.release()
 

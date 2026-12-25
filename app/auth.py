@@ -41,7 +41,7 @@ N8N_PATHS = {
 }
 # Hamıya təsir edən və ya çox Gemini çağıran əməliyyatlar yalnız layihə sahibi üçündür.
 OWNER_PATHS = {
-    ("POST", "/collect"), ("GET", "/alerts"), ("POST", "/vacancies/{vacancy_id}/notified"),
+    ("GET", "/alerts"), ("POST", "/vacancies/{vacancy_id}/notified"),
     ("POST", "/check-all"), ("POST", "/vacancies/embed-missing"), ("POST", "/vacancies"),
 }
 
